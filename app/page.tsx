@@ -1,0 +1,1777 @@
+"use client";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Volume2,
+  VolumeX,
+  Gamepad2,
+  UsersRound,
+  User,
+  Hash,
+  Plus,
+  BookOpen,
+  Eye,
+  Cpu,
+  Flag,
+  Trophy,
+  Radio,
+  Copy,
+  Link as LinkIcon,
+  DoorOpen,
+  Check,
+  X,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  Keyboard,
+  RotateCcw,
+  Flame,
+  Wind,
+  LogOut,
+  Play,
+  Footprints,
+  Settings,
+  Mic,
+  MicOff,
+  Move,
+} from "lucide-react";
+import Arena from "../game/Arena";
+import Controls, { DEFAULT_HUD, type HudSettings } from "../game/Controls";
+import { VoiceManager, type VoiceSignal } from "../game/voice";
+import {
+  canSmashNow,
+  hit,
+  isBackhandZone,
+  newMatch,
+  step,
+  team,
+  triggerDash,
+  type CourtTheme,
+  type Match,
+  type MatchEvent,
+  type MatchFormat,
+  type Point,
+  type Technique,
+} from "../game/match";
+import { sound, unlockAudio } from "../game/audio";
+
+type Room = {
+  code: string;
+  seat: number;
+  host: number;
+  format?: MatchFormat;
+  theme?: CourtTheme;
+  players: boolean[];
+  voice?: boolean[];
+  signals?: VoiceSignal[];
+  match: Match | null;
+  now: number;
+  hint?: string;
+};
+type Mode = "lobby" | "practice" | "online";
+
+const techniques = [
+  {
+    icon: Footprints,
+    name: "Di chuyển & Thể lực",
+    action: "Cần trái / WASD · Đứng nghỉ tự hồi",
+    text: "Đánh ~10 quả liên tiếp tốn thể lực, đứng nghỉ tự hồi. Cố Lướt (8% TL) lúc 0% thể lực sẽ vấp ngã văng vợt lên trời — phải chạy nhặt lại!",
+  },
+  {
+    icon: Wind,
+    name: "Phông · Bỏ nhỏ · Ve trái",
+    action: "J/1 Phông · K/2 Bỏ nhỏ · L/3 Ve trái",
+    text: "Cầu lông nổ nhanh đầu pha và hãm tốc cuối sân. Ve trái xoáy chéo sân & dùng để Kê vợt phản Smash!",
+  },
+  {
+    icon: Flame,
+    name: "Đập cầu · Nộ & Tay cầm",
+    action: "U/4 Đập thường / Nộ Smash · Tay cầm",
+    text: "Bấm Đập mọi lúc khi cầu cao (cầu thấp sẽ phản tạt ngang). Đầy 100% Nộ hồi đầy Thể lực & giữ vĩnh viễn tới khi Siêu Đập!",
+  },
+];
+
+const names = ["Lime 1", "Lime 2", "Hồng 1", "Hồng 2"];
+const label = (side: number) => (side === 0 ? "Đội Lime" : "Đội Hồng");
+
+function Dialog({
+  title,
+  close,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="dialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="dialoginner">
+        <div className="dialoghead">
+          <h2>{title}</h2>
+          <button className="iconbtn" aria-label="Đóng" onClick={close}>
+            <X size={19} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+export default function Game() {
+  const [mode, setMode] = useState<Mode>("lobby");
+  const [room, setRoom] = useState<Room | null>(null);
+  const [practice, setPractice] = useState<Match | null>(null);
+  const [theme, setTheme] = useState<CourtTheme>("garden");
+  const [format, setFormat] = useState<MatchFormat>("2v2");
+  const [dialog, setDialog] = useState<"join" | "help" | "leave" | "settings" | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [hint, setHint] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [wide, setWide] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [padState, setPadState] = useState({ connected: false, touchHidden: false });
+  const [offsetMs, setOffsetMs] = useState(0);
+  const [hudSettings, setHudSettings] = useState<HudSettings>(DEFAULT_HUD);
+  const [editingHud, setEditingHud] = useState(false);
+  const [micMuted, setMicMuted] = useState(true);
+  const [voiceDeafened, setVoiceDeafened] = useState(false);
+  const [speakingSeats, setSpeakingSeats] = useState<boolean[]>([false, false, false, false]);
+  const [hud, setHud] = useState({
+    rage: 0,
+    rageActive: false,
+    stamina: 100,
+    canSmash: false,
+    backhandHot: false,
+    incomingSmash: false,
+    hasNoRacket: false,
+    stumbling: false,
+    dashCoolRatio: 0,
+  });
+
+  const session = useRef("");
+  const serverOffset = useRef(0);
+  const roomRef = useRef<Room | null>(null);
+  const practiceRef = useRef<Match | null>(null);
+  const matchRef = useRef<Match | null>(null);
+  const joyDirRef = useRef<Point>({ x: 0, y: 0 });
+  const speakingSeatsRef = useRef<boolean[]>([false, false, false, false]);
+  const voiceMgr = useRef<VoiceManager | null>(null);
+  const pttHeld = useRef(false);
+  const generation = useRef(0);
+  const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const soundOn = useRef(true);
+  const lastSound = useRef("");
+  const hitInFlight = useRef(false);
+  const lastHudSync = useRef(0);
+  const arenaPanel = useRef<HTMLElement>(null);
+  const gestureBusy = useRef(false);
+
+  const isMatch = (mode === "online" && !!room?.match) || mode === "practice";
+  const m = mode === "online" ? (room?.match ?? null) : practice;
+  const seat = mode === "online" ? (room?.seat ?? 0) : 0;
+  const activeTheme: CourtTheme =
+    mode === "online" ? (room?.theme ?? room?.match?.theme ?? theme) : theme;
+  const activeFormat: MatchFormat =
+    mode === "online"
+      ? (room?.format ?? room?.match?.format ?? format)
+      : (practice?.format ?? format);
+  const visibleSeats = activeFormat === "1v1" ? [0, 2] : [0, 1, 2, 3];
+  const roomFull = room ? visibleSeats.every((i) => room.players[i]) : false;
+
+  const refreshHud = useCallback((match: Match | null, mySeat: number, now: number) => {
+    if (!match) return;
+    const p = match.players[mySeat];
+    const rage = p?.rage ?? 0;
+    const rageActive = !!p?.rageActive;
+    const stamina = p?.stamina ?? 100;
+    const canSmash = canSmashNow(match, mySeat, now);
+    const backhandHot = isBackhandZone(match, mySeat, now);
+    const incomingSmash =
+      match.phase === "flight" &&
+      (match.flight?.shot === "smash" || match.flight?.shot === "jump_smash") &&
+      team(match.flight.sender) !== team(mySeat);
+    const hasNoRacket = !!p?.droppedRacket;
+    const stumbling = !!p && now < p.stumbleUntil;
+    const dashCoolRatio =
+      p && p.dashCooldown > now ? Math.min(1, (p.dashCooldown - now) / 1650) : 0;
+    setHud((prev) =>
+      prev.rage === rage &&
+      prev.rageActive === rageActive &&
+      Math.round(prev.stamina) === Math.round(stamina) &&
+      prev.canSmash === canSmash &&
+      prev.backhandHot === backhandHot &&
+      prev.incomingSmash === incomingSmash &&
+      prev.hasNoRacket === hasNoRacket &&
+      prev.stumbling === stumbling &&
+      Math.abs(prev.dashCoolRatio - dashCoolRatio) < 0.04
+        ? prev
+        : {
+            rage,
+            rageActive,
+            stamina,
+            canSmash,
+            backhandHot,
+            incomingSmash,
+            hasNoRacket,
+            stumbling,
+            dashCoolRatio,
+          },
+    );
+  }, []);
+
+  useEffect(() => {
+    matchRef.current =
+      mode === "practice" ? practiceRef.current : mode === "online" ? (roomRef.current?.match ?? null) : null;
+  }, [mode, room, practice]);
+
+  const notice = useCallback((s: string) => {
+    setHint(s);
+    if (hintTimer.current) clearTimeout(hintTimer.current);
+    hintTimer.current = setTimeout(() => setHint(""), 2200);
+  }, []);
+
+  const unlock = useCallback(() => {
+    if (soundOn.current) unlockAudio();
+  }, []);
+
+  const getVoice = useCallback(() => {
+    if (!voiceMgr.current) voiceMgr.current = new VoiceManager();
+    return voiceMgr.current;
+  }, []);
+
+  const api = useCallback(
+    async (op: string, roomCode: string, extra: Record<string, unknown> = {}) => {
+      const res = await fetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op, key: session.current, code: roomCode, ...extra }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = (await res.json().catch(() => ({ error: "Máy chủ chưa phản hồi." }))) as Room & {
+        error?: string;
+      };
+      if (!res.ok) {
+        throw Object.assign(new Error(data.error || "Không thể kết nối phòng."), {
+          status: res.status,
+        });
+      }
+      return data as Room;
+    },
+    [],
+  );
+
+  const syncVoice = useCallback(
+    (r: Room) => {
+      const vm = getVoice();
+      void vm.sync(r.players, r.seat, r.signals ?? [], async (to, kind, payloadData) => {
+        await api("signal", r.code, { to, kind, data: payloadData }).catch(() => {});
+      });
+    },
+    [api, getVoice],
+  );
+
+  const apply = useCallback(
+    (data: Room, start: number) => {
+      if (roomRef.current?.code === data.code && data.now < roomRef.current.now) return;
+      // Preserve smooth local player position during same flight serial
+      const prev = roomRef.current?.match;
+      if (
+        prev &&
+        data.match &&
+        prev.serial === data.match.serial &&
+        prev.phase === "flight" &&
+        data.match.phase === "flight"
+      ) {
+        data.match.players[data.seat].pos = prev.players[data.seat].pos;
+        data.match.players[data.seat].vel = prev.players[data.seat].vel;
+      }
+      roomRef.current = data;
+      matchRef.current = data.match;
+      const off = data.now - (start + Date.now()) / 2;
+      serverOffset.current = off;
+      setOffsetMs(off);
+      if (data.theme) setTheme(data.theme);
+      if (data.format) setFormat(data.format);
+      setRoom(data);
+      setMode("online");
+      setOffline(false);
+      refreshHud(data.match, data.seat, Date.now() + off);
+      sessionStorage.setItem("r21-room", data.code);
+
+      if (voiceMgr.current || data.voice?.some(Boolean) || (data.signals && data.signals.length > 0)) {
+        syncVoice(data);
+      }
+    },
+    [refreshHud, syncVoice],
+  );
+
+  const booted = useRef(false);
+
+  const enter = useCallback(
+    async (op: "create" | "join", roomCode: string) => {
+      if (gestureBusy.current) return;
+      gestureBusy.current = true;
+      setBusy(true);
+      setError("");
+      const g = ++generation.current;
+      const t = Date.now();
+      try {
+        const data = await api(op, roomCode, op === "create" ? { theme, format } : {});
+        if (g !== generation.current) return;
+        apply(data, t);
+        setDialog(null);
+        setHint("");
+        const u = new URL(location.href);
+        u.searchParams.set("room", data.code);
+        history.replaceState(null, "", u);
+        setCode("");
+      } catch (e) {
+        if (g === generation.current) {
+          setError((e as Error).message);
+          if (op === "join") {
+            setDialog("join");
+            sessionStorage.removeItem("r21-room");
+          }
+        }
+      } finally {
+        gestureBusy.current = false;
+        setBusy(false);
+      }
+    },
+    [api, apply, format, theme],
+  );
+
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    session.current = sessionStorage.getItem("r21-key") || crypto.randomUUID();
+    sessionStorage.setItem("r21-key", session.current);
+    soundOn.current = localStorage.getItem("r21-sound") !== "off";
+    setEnabled(soundOn.current);
+    const savedTheme = localStorage.getItem("r21-theme");
+    if (savedTheme === "arena" || savedTheme === "garden" || savedTheme === "rooftop") setTheme(savedTheme);
+    const savedFormat = localStorage.getItem("r21-format");
+    if (savedFormat === "1v1" || savedFormat === "2v2") setFormat(savedFormat);
+    try {
+      const savedHud = JSON.parse(localStorage.getItem("r21-hud") || "null");
+      if (savedHud && typeof savedHud === "object") {
+        setHudSettings({
+          ...DEFAULT_HUD,
+          ...savedHud,
+          joy: savedHud.joy ?? DEFAULT_HUD.joy,
+          dash: savedHud.dash ?? DEFAULT_HUD.dash,
+          actions: savedHud.actions ?? DEFAULT_HUD.actions,
+        });
+      }
+    } catch {}
+    const invite = new URLSearchParams(location.search).get("room") || sessionStorage.getItem("r21-room");
+    if (invite) {
+      setCode(invite);
+      void enter("join", invite);
+    }
+  }, [enter]);
+
+  useEffect(() => {
+    return () => {
+      if (hintTimer.current) clearTimeout(hintTimer.current);
+      voiceMgr.current?.destroy();
+    };
+  }, []);
+
+  const reset = useCallback(() => {
+    generation.current++;
+    roomRef.current = null;
+    practiceRef.current = null;
+    matchRef.current = null;
+    lastSound.current = "";
+    pttHeld.current = false;
+    voiceMgr.current?.destroy();
+    voiceMgr.current = null;
+    setMicMuted(true);
+    setVoiceDeafened(false);
+    speakingSeatsRef.current = [false, false, false, false];
+    setSpeakingSeats([false, false, false, false]);
+    setMode("lobby");
+    setRoom(null);
+    setPractice(null);
+    setError("");
+    setHint("");
+    setDialog(null);
+    setWide(false);
+    setOffline(false);
+    sessionStorage.removeItem("r21-room");
+    const u = new URL(location.href);
+    u.searchParams.delete("room");
+    history.replaceState(null, "", u);
+  }, []);
+
+  // Online polling loop + position piggyback sync
+  useEffect(() => {
+    if (mode !== "online" || !room?.code) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const c = room.code;
+    const g = generation.current;
+
+    const poll = async () => {
+      const t = Date.now();
+      try {
+        const cur = roomRef.current;
+        const syncExtra =
+          cur?.match?.phase === "flight"
+            ? {
+                pos: cur.match.players[cur.seat].pos,
+                vel: cur.match.players[cur.seat].vel,
+              }
+            : {};
+        const data = await api("get", c, syncExtra);
+        if (!cancelled && generation.current === g) apply(data, t);
+      } catch (e) {
+        if (!cancelled && generation.current === g) {
+          if ([403, 404].includes((e as { status?: number }).status ?? 0)) {
+            reset();
+            setError((e as Error).message);
+            return;
+          }
+          setOffline(true);
+        }
+      }
+      if (!cancelled) {
+        const curRoom = roomRef.current;
+        const curMatch = curRoom?.match;
+        const voiceBusy = !!curRoom?.voice?.some(Boolean);
+        const delay = document.hidden
+          ? 1600
+          : curMatch?.phase === "over"
+            ? 1200
+            : curMatch
+              ? 160
+              : voiceBusy
+                ? 360
+                : 800;
+        timer = setTimeout(poll, delay);
+      }
+    };
+    timer = setTimeout(poll, 160);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [mode, room?.code, api, apply, reset]);
+
+  useEffect(() => {
+    if (mode !== "online") return;
+    const id = setInterval(() => {
+      const mgr = voiceMgr.current;
+      if (!mgr) return;
+      const next = mgr.getSpeakingSeats();
+      speakingSeatsRef.current = next;
+      setSpeakingSeats((prev) =>
+        prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] && prev[3] === next[3]
+          ? prev
+          : next,
+      );
+    }, 90);
+    return () => clearInterval(id);
+  }, [mode]);
+
+  useEffect(() => {
+    if (isMatch && window.innerWidth < 760) {
+      const id = setTimeout(
+        () => arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        80,
+      );
+      return () => clearTimeout(id);
+    }
+  }, [isMatch]);
+
+  const startPracticeWith = useCallback(
+    (chosenFormat: MatchFormat) => {
+      unlock();
+      setError("");
+      lastSound.current = "";
+      const now = Date.now();
+      const game = newMatch(now, theme, chosenFormat);
+      practiceRef.current = game;
+      matchRef.current = game;
+      refreshHud(game, 0, now);
+      setPractice({ ...game });
+      setMode("practice");
+      setHint("");
+      setDialog(null);
+    },
+    [theme, unlock, refreshHud],
+  );
+
+  const startPractice = useCallback(
+    () => startPracticeWith(format),
+    [startPracticeWith, format],
+  );
+
+  const onTickPractice = useCallback(
+    (now: number, dtMs: number) => {
+      if (mode !== "practice" || dialog || editingHud) return;
+      const game = practiceRef.current;
+      if (!game) return;
+      const prevSerial = game.serial;
+      const prevPhase = game.phase;
+      step(game, now, [false, true, true, true], dtMs);
+
+      if (
+        game.serial !== prevSerial ||
+        game.phase !== prevPhase ||
+        now - lastHudSync.current > 75
+      ) {
+        lastHudSync.current = now;
+        refreshHud(game, 0, now);
+        setPractice({ ...game, score: [...game.score] });
+      }
+    },
+    [mode, dialog, editingHud, refreshHud],
+  );
+
+  // Sound trigger on phase / serial change
+  useEffect(() => {
+    if (!isMatch || !m) return;
+    const id = mode + ":" + m.serial + ":" + m.phase;
+    if (lastSound.current === id) return;
+    lastSound.current = id;
+    if (soundOn.current) {
+      if (m.phase === "flight") sound(m.flight!.shot);
+      if (m.phase === "point" || m.phase === "over") sound("point");
+    }
+  }, [isMatch, m, m?.serial, m?.phase, mode]);
+
+  // Subtle 15Hz HUD refresh in online mode so Rage / Dash cooldown rings stay live
+  useEffect(() => {
+    if (mode !== "online" || !room?.match) return;
+    const id = setInterval(() => {
+      const r = roomRef.current;
+      if (r?.match) refreshHud(r.match, r.seat, Date.now() + serverOffset.current);
+    }, 75);
+    return () => clearInterval(id);
+  }, [mode, room?.match, refreshHud]);
+
+  const playTechnique = useCallback(
+    async (technique: Technique, aimXOverride?: number) => {
+      const liveMatch = matchRef.current;
+      if (!isMatch || !liveMatch || liveMatch.phase === "over") return;
+      unlock();
+      const aimX = aimXOverride ?? joyDirRef.current.x;
+
+      if (mode === "practice") {
+        const warning = hit(liveMatch, 0, { technique, aimX }, Date.now());
+        if (warning) notice(warning);
+        else {
+          setHint("");
+          setPractice({ ...liveMatch });
+        }
+        return;
+      }
+
+      if (!roomRef.current || hitInFlight.current) return;
+      const g = generation.current;
+      const t = Date.now();
+      hitInFlight.current = true;
+      try {
+        const data = await api("hit", roomRef.current.code, {
+          technique,
+          aimX,
+          pos: liveMatch.players[roomRef.current.seat].pos,
+          serial: liveMatch.serial,
+        });
+        if (g === generation.current) {
+          apply(data, t);
+          if (data.hint) notice(data.hint);
+          else setHint("");
+        }
+      } catch {
+        if (g === generation.current) notice("Mất kết nối, đang thử lại…");
+      } finally {
+        hitInFlight.current = false;
+      }
+    },
+    [api, apply, isMatch, mode, notice, unlock],
+  );
+
+  const handleDash = useCallback(
+    (dirOverride?: Point) => {
+      const liveMatch = matchRef.current;
+      if (!isMatch || !liveMatch || liveMatch.phase !== "flight") return;
+      unlock();
+      const dir = dirOverride ?? joyDirRef.current;
+      const now = Date.now() + (mode === "online" ? serverOffset.current : 0);
+      if (triggerDash(liveMatch, seat, dir, now)) {
+        const stumbled = now < liveMatch.players[seat].stumbleUntil;
+        if (soundOn.current && !stumbled) sound("dash");
+        if (mode === "practice") setPractice({ ...liveMatch });
+        else if (roomRef.current) {
+          void api("dash", roomRef.current.code, {
+            dir,
+            pos: liveMatch.players[seat].pos,
+            serial: liveMatch.serial,
+          }).catch(() => {});
+        }
+      }
+    },
+    [api, isMatch, mode, seat, unlock],
+  );
+
+  const handleCallout = useCallback(
+    (text: string) => {
+      const liveMatch = matchRef.current;
+      if (!liveMatch) return;
+      const now = Date.now() + (mode === "online" ? serverOffset.current : 0);
+      liveMatch.players[seat].callout = { text, until: now + 1600 };
+      if (mode === "online" && roomRef.current) {
+        void api("callout", roomRef.current.code, { text }).catch(() => {});
+      }
+    },
+    [api, mode, seat],
+  );
+
+  const updateHudSettings = useCallback((next: HudSettings) => {
+    setHudSettings(next);
+    localStorage.setItem("r21-hud", JSON.stringify(next));
+  }, []);
+
+  const resetHudSettings = useCallback(() => {
+    setHudSettings(DEFAULT_HUD);
+    localStorage.setItem("r21-hud", JSON.stringify(DEFAULT_HUD));
+    notice("Đã đặt lại vị trí mặc định");
+  }, [notice]);
+
+  const toggleMic = useCallback(async () => {
+    if (mode !== "online" || !roomRef.current) return;
+    const vm = getVoice();
+    if (micMuted) {
+      const res = await vm.enableMic();
+      if (!res.ok) {
+        notice(res.error || "Không mở được micro");
+        return;
+      }
+      vm.setMuted(false);
+      setMicMuted(false);
+      const r = roomRef.current;
+      syncVoice(r);
+      void api("voice", r.code, { active: true }).catch(() => {});
+      notice("Đã bật Mic");
+    } else {
+      vm.setMuted(true);
+      setMicMuted(true);
+      void api("voice", roomRef.current.code, { active: false }).catch(() => {});
+      notice("Đã tắt Mic");
+    }
+  }, [api, getVoice, micMuted, mode, notice, syncVoice]);
+
+  const handlePtt = useCallback(
+    async (held: boolean) => {
+      pttHeld.current = held;
+      if (mode !== "online" || !roomRef.current) return;
+      const vm = getVoice();
+      if (held) {
+        const res = await vm.enableMic();
+        if (!res.ok) {
+          notice(res.error || "Không mở được micro");
+          return;
+        }
+        if (!pttHeld.current) {
+          vm.setMuted(true);
+          return;
+        }
+        vm.setMuted(false);
+        setMicMuted(false);
+        const r = roomRef.current;
+        syncVoice(r);
+        void api("voice", r.code, { active: true }).catch(() => {});
+      } else {
+        vm.setMuted(true);
+        setMicMuted(true);
+        void api("voice", roomRef.current.code, { active: false }).catch(() => {});
+      }
+    },
+    [api, getVoice, mode, notice, syncVoice],
+  );
+
+  const toggleVoiceDeafen = useCallback(() => {
+    const next = !voiceDeafened;
+    setVoiceDeafened(next);
+    getVoice().setDeafened(next);
+    notice(next ? "Đã tắt nghe Voice Chat" : "Đã bật nghe Voice Chat");
+  }, [getVoice, notice, voiceDeafened]);
+
+  useEffect(() => {
+    if (mode !== "online") return;
+    const isInput = (t: EventTarget | null) =>
+      t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA");
+    const down = (e: KeyboardEvent) => {
+      if (e.repeat || dialog || isInput(e.target)) return;
+      const k = e.key.toLowerCase();
+      if (k === "m" && !hudSettings.ptt) void toggleMic();
+      else if (k === "v" && hudSettings.ptt) void handlePtt(true);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "v" && hudSettings.ptt && pttHeld.current) {
+        void handlePtt(false);
+      }
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [dialog, handlePtt, hudSettings.ptt, mode, toggleMic]);
+
+  const changeFormat = async (next: MatchFormat) => {
+    setFormat(next);
+    localStorage.setItem("r21-format", next);
+    if (mode === "online" && room && room.host === room.seat && (!room.match || room.match.phase === "over")) {
+      const t = Date.now();
+      try {
+        const data = await api("format", room.code, { format: next });
+        apply(data, t);
+      } catch (e) {
+        notice((e as Error).message);
+      }
+    }
+  };
+
+  const changeTheme = async (next: CourtTheme) => {
+    setTheme(next);
+    localStorage.setItem("r21-theme", next);
+    if (practiceRef.current) {
+      practiceRef.current.theme = next;
+      setPractice({ ...practiceRef.current });
+    }
+    if (mode === "online" && room && room.host === room.seat) {
+      const t = Date.now();
+      try {
+        const data = await api("theme", room.code, { theme: next });
+        apply(data, t);
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    if (!wide) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setWide(false);
+    };
+    const old = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", esc);
+    return () => {
+      document.body.style.overflow = old;
+      window.removeEventListener("keydown", esc);
+    };
+  }, [wide]);
+
+  function toggleSound() {
+    const on = !enabled;
+    soundOn.current = on;
+    setEnabled(on);
+    localStorage.setItem("r21-sound", on ? "on" : "off");
+    if (on) {
+      unlockAudio();
+      sound("drop");
+    }
+  }
+
+  async function copy(link: boolean) {
+    if (!room) return;
+    const u = new URL(location.href);
+    u.searchParams.set("room", room.code);
+    const value = link ? u.toString() : room.code;
+    try {
+      await navigator.clipboard.writeText(value);
+      notice(link ? "Đã chép link mời" : "Đã chép mã phòng");
+    } catch {
+      const input = document.createElement("textarea");
+      input.value = value;
+      input.style.position = "fixed";
+      input.style.top = "0";
+      document.body.appendChild(input);
+      input.select();
+      const ok = document.execCommand("copy");
+      input.remove();
+      notice(ok ? "Đã sao chép" : value);
+    }
+  }
+
+  async function startOnline() {
+    if (!room || busy) return;
+    unlock();
+    setBusy(true);
+    setError("");
+    const t = Date.now();
+    const g = generation.current;
+    try {
+      const data = await api("start", room.code, { theme: activeTheme, format: activeFormat });
+      if (g === generation.current) {
+        apply(data, t);
+        arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function leave() {
+    if (mode === "online" && room) {
+      setBusy(true);
+      try {
+        await api("leave", room.code);
+      } catch (e) {
+        if (![403, 404].includes((e as { status?: number }).status ?? 0)) {
+          setError("Chưa rời được phòng. Hãy thử lại.");
+          setBusy(false);
+          setDialog(null);
+          return;
+        }
+      }
+      setBusy(false);
+    }
+    reset();
+  }
+
+  const rageVal = hud.rage;
+  const rageActive = hud.rageActive;
+  const staminaVal = hud.stamina;
+  const smashReady = hud.canSmash;
+  const bhHot = hud.backhandHot;
+  const incomingSmash = hud.incomingSmash;
+  const hasNoRacket = hud.hasNoRacket;
+  const stumbling = hud.stumbling;
+  const dashCoolRatio = hud.dashCoolRatio;
+
+  const overlay =
+    m?.phase === "over"
+      ? m.pointTo === team(seat)
+        ? "Bạn thắng ván!"
+        : "Đối thủ thắng ván"
+      : m?.phase === "point"
+        ? m.score[0] === 20 && m.score[1] === 20
+          ? "20 đều · Điểm quyết định"
+          : label(m.pointTo) + " ghi điểm!"
+        : "";
+
+  const instruction = !isMatch
+    ? "Xem trước"
+    : offline
+      ? "Đang kết nối lại"
+      : mode === "practice"
+        ? "Đấu tập"
+        : "Trực tuyến";
+
+  const stateTitle =
+    m?.phase === "serve"
+      ? m.server === seat
+        ? "Bạn giao cầu"
+        : names[m.server] + " giao cầu"
+      : m?.phase === "flight"
+        ? m.queued[seat]
+          ? "Đã vào thế đánh"
+          : m.flight?.receiver === seat
+            ? "Đón cầu"
+            : team(m.flight!.sender) === team(seat)
+              ? "Đối thủ đón cầu"
+              : "Đồng đội đón cầu"
+        : m?.phase === "over"
+          ? "Kết thúc ván"
+          : "Kết quả pha cầu";
+
+  const stateTip =
+    m?.phase === "serve"
+      ? m.server === seat
+        ? "Bấm Giao sâu / Giao ngắn / Ve trái (kết hợp cần trái chỉnh góc)."
+        : "Đợi người giao phát cầu vào ô sáng."
+      : m?.phase === "flight"
+        ? hasNoRacket
+          ? "Văng vợt rồi! Chạy tới vị trí cây vợt đang sáng để nhặt lại!"
+          : incomingSmash
+            ? "Đối thủ đang Đập cầu! Bấm Ve trái đúng nhịp để Kê vợt phản đòn!"
+            : rageActive
+              ? "ĐANG NỘ (Thể lực vô hạn): Đón cầu cao và bấm NỘ SMASH để Siêu Đập!"
+              : staminaVal <= 5
+                ? "Cạn thể lực! Đứng yên hồi sức — cố Lướt sẽ vấp ngã văng vợt!"
+                : "Di chuyển vào vòng nhịp và chọn kỹ thuật (Đập cầu mở khi cầu cao)."
+        : m?.call || "";
+
+  const openHelp = () => {
+    setDialog("help");
+    setError("");
+  };
+
+  const openSettings = () => {
+    setDialog("settings");
+    setError("");
+  };
+
+  const canSwitchTheme =
+    mode === "lobby" || mode === "practice" || (mode === "online" && room?.host === room?.seat && (!m || m.phase === "over"));
+
+  return (
+    <main className={isMatch ? "playing" : ""}>
+      <header className="topbar">
+        <div className="topin">
+          <button
+            className="brand"
+            aria-label="Rally 21, sảnh đấu"
+            onClick={() => {
+              if (mode !== "lobby") setDialog("leave");
+              else window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            <img src="/court/shuttle.svg" alt="" />
+            <span>
+              RALLY <em>21</em>
+            </span>
+          </button>
+          <nav>
+            <button
+              className="navitem current"
+              onClick={() => {
+                if (mode !== "lobby") setDialog("leave");
+                else window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              <Gamepad2 />
+              Sảnh đấu
+            </button>
+            <button className="navitem" onClick={openHelp}>
+              <BookOpen />
+              Hướng dẫn
+            </button>
+            <button className="navitem" onClick={openSettings}>
+              <Settings />
+              <span>Cài đặt</span>
+            </button>
+          </nav>
+          <button
+            className={"audio" + (enabled ? " on" : "")}
+            aria-pressed={enabled}
+            aria-label={enabled ? "Tắt âm thanh" : "Bật âm thanh"}
+            onClick={toggleSound}
+          >
+            {enabled ? <Volume2 /> : <VolumeX />}
+            <span>Âm thanh</span>
+            <i />
+          </button>
+        </div>
+      </header>
+
+      <div className="wrap">
+        <section className="intro">
+          <div>
+            <div className="eyebrow">
+              <i /> BADMINTON CLUB · 2.5D
+            </div>
+            <h1>
+              {mode === "practice" ? "ĐẤU TẬP" : mode === "online" ? "PHÒNG ĐẤU" : "SẢNH ĐẤU"}
+              <b>.</b>
+            </h1>
+            <p>
+              {mode === "lobby"
+                ? "Cầu lông đơn & đôi 2.5D. Chủ động di chuyển, điều cầu kỹ thuật và bùng nổ Nộ Smash."
+                : mode === "practice"
+                  ? activeFormat === "1v1"
+                    ? "Đánh đơn 1v1 so tài trực tiếp với tay vợt máy."
+                    : "Tập phối hợp cùng đồng đội máy và hai tay vợt đối thủ."
+                  : "Cùng bạn bè tranh tài trong phòng " + room?.code + "."}
+            </p>
+          </div>
+          {mode === "lobby" && (
+            <button className="mobilepractice" onClick={startPractice}>
+              <Play />
+              Đấu tập
+            </button>
+          )}
+          <div className="specs">
+            <span>
+              {activeFormat === "1v1" ? <User /> : <UsersRound />}
+              {activeFormat === "1v1" ? "1 vs 1" : "2 vs 2"}
+            </span>
+            <span>
+              <Trophy />
+              21 điểm
+            </span>
+          </div>
+        </section>
+
+        <div className="layout">
+          <section
+            ref={arenaPanel}
+            className={"courtpanel panel" + (wide ? " expanded" : "")}
+            aria-label="Sân đấu"
+          >
+            <div className="courthead">
+              <div className="arenatitle">
+                <span className="courticon">
+                  <i />
+                </span>
+                <h2>
+                  {activeTheme === "arena"
+                    ? "Nhà Thi Đấu"
+                    : activeTheme === "rooftop"
+                      ? "Sân Phủi Thượng"
+                      : "Sân Vườn"}
+                </h2>
+              </div>
+              <div className="courttools">
+                <button
+                  className="courtleave"
+                  aria-label="Cài đặt"
+                  onClick={openSettings}
+                >
+                  <Settings />
+                </button>
+                {isMatch && (
+                  <button
+                    className="courtleave"
+                    aria-label="Rời sân"
+                    onClick={() => setDialog("leave")}
+                  >
+                    <LogOut />
+                  </button>
+                )}
+                <span className="status">
+                  {!isMatch ? <Eye /> : <Radio />}
+                  {instruction}
+                </span>
+              </div>
+            </div>
+
+            <div className="playfield" onContextMenu={(e) => e.preventDefault()}>
+              <Arena
+                matchRef={matchRef}
+                theme={activeTheme}
+                format={activeFormat}
+                seat={seat}
+                offset={mode === "online" ? offsetMs : 0}
+                active={isMatch}
+                joyDirRef={joyDirRef}
+                speakingSeatsRef={speakingSeatsRef}
+                onHit={(t, ax) => void playTechnique(t, ax)}
+                onDash={handleDash}
+                onGamepadState={(connected, touchHidden) =>
+                  setPadState((prev) =>
+                    prev.connected === connected && prev.touchHidden === touchHidden
+                      ? prev
+                      : { connected, touchHidden },
+                  )
+                }
+                onUnlock={unlock}
+                onConfirm={() => {
+                  if (!isMatch && mode === "lobby") startPractice();
+                  else if (m?.phase === "over") {
+                    if (mode === "practice") startPractice();
+                    else if (room?.host === room?.seat) void startOnline();
+                  }
+                }}
+                onPause={() => {
+                  if (isMatch) setDialog((d) => (d === "leave" ? null : "leave"));
+                }}
+                onTickPractice={onTickPractice}
+                onMatchEvent={(ev: MatchEvent) => {
+                  if (!soundOn.current) return;
+                  if (ev.type === "stumble") {
+                    sound("stumble");
+                    sound("crowdLaugh");
+                  } else if (ev.type === "pickup") {
+                    sound("pickup");
+                  } else if (ev.type === "whiff") {
+                    sound("whiff");
+                  } else if (ev.type === "rage") {
+                    sound("rageReady");
+                  }
+                }}
+              />
+
+              {!isMatch && !editingHud && canSwitchTheme && (
+                <div className="previewbar">
+                  <div className="themepills" role="group" aria-label="Thể thức đấu">
+                    <button
+                      type="button"
+                      className={activeFormat === "1v1" ? "on" : ""}
+                      onClick={() => void changeFormat("1v1")}
+                    >
+                      1v1 Đơn
+                    </button>
+                    <button
+                      type="button"
+                      className={activeFormat === "2v2" ? "on" : ""}
+                      onClick={() => void changeFormat("2v2")}
+                    >
+                      2v2 Đôi
+                    </button>
+                  </div>
+                  <div className="themepills" role="group" aria-label="Chọn mặt sân">
+                    <button
+                      type="button"
+                      className={activeTheme === "garden" ? "on" : ""}
+                      onClick={() => void changeTheme("garden")}
+                    >
+                      Sân vườn
+                    </button>
+                    <button
+                      type="button"
+                      className={activeTheme === "arena" ? "on" : ""}
+                      onClick={() => void changeTheme("arena")}
+                    >
+                      Trong nhà
+                    </button>
+                    <button
+                      type="button"
+                      className={activeTheme === "rooftop" ? "on" : ""}
+                      onClick={() => void changeTheme("rooftop")}
+                    >
+                      Sân phủi
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <Controls
+                active={isMatch && m?.phase !== "over"}
+                editing={editingHud}
+                isServe={m?.phase === "serve"}
+                rage={rageVal}
+                rageActive={rageActive}
+                stamina={staminaVal}
+                canJumpSmash={smashReady}
+                backhandHot={bhHot}
+                incomingSmash={incomingSmash}
+                hasNoRacket={hasNoRacket}
+                stumbling={stumbling}
+                dashCooldownRatio={dashCoolRatio}
+                gamepadConnected={padState.connected}
+                hideTouchControls={padState.touchHidden}
+                isOnline={mode === "online"}
+                micMuted={micMuted}
+                speaking={speakingSeats[seat] ?? false}
+                hud={hudSettings}
+                onToggleMic={() => void toggleMic()}
+                onPttChange={(held) => void handlePtt(held)}
+                onUpdateHud={updateHudSettings}
+                onResetHud={resetHudSettings}
+                onFinishEditHud={() => setEditingHud(false)}
+                onMoveChange={(d) => {
+                  joyDirRef.current = d;
+                }}
+                onDash={() => handleDash()}
+                onTechnique={(t) => void playTechnique(t)}
+                onCallout={handleCallout}
+              />
+
+              {isMatch && overlay && (
+                <div className="overlay">
+                  <div>
+                    <strong>{overlay}</strong>
+                    <small>{m?.call}</small>
+                    {m?.phase === "over" && (
+                      <span>
+                        {m.score[0]} – {m.score[1]}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="scorebar">
+              <span className="team lime">
+                <i />
+                ĐỘI LIME
+              </span>
+              <div className="digits">
+                <b>{String(m?.score[0] ?? 0).padStart(2, "0")}</b>
+                <s>:</s>
+                <b>{String(m?.score[1] ?? 0).padStart(2, "0")}</b>
+              </div>
+              <span className="team pink">
+                ĐỘI HỒNG
+                <i />
+              </span>
+              <button
+                className="expandbtn"
+                aria-label={wide ? "Thu nhỏ sân" : "Phóng to sân"}
+                onClick={() => setWide(!wide)}
+              >
+                {wide ? <Minimize2 /> : <Maximize2 />}
+              </button>
+            </div>
+
+            {isMatch && (
+              <div className="matchstatus" aria-live="polite">
+                <span>
+                  <strong>{stateTitle}</strong>
+                  <small>{stateTip}</small>
+                </span>
+                {m?.phase === "over" && (mode === "practice" || room?.host === room?.seat) && (
+                  <button
+                    className="rematch"
+                    onClick={mode === "practice" ? startPractice : startOnline}
+                  >
+                    Đấu lại
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+
+          <aside className="roompanel panel">
+            <div className="roomhero">
+              <div className="roomart">
+                <svg aria-hidden="true" className="racketsIllustration" viewBox="0 0 110 80">
+                  <defs>
+                    <pattern id="racket-mesh" width="4" height="4" patternUnits="userSpaceOnUse">
+                      <path d="M4 0H0v4" stroke="#b7cdc3" strokeWidth=".6" fill="none" />
+                    </pattern>
+                    <g id="racket-frame">
+                      <path d="M0 12v32" stroke="#a8b8a5" strokeWidth="3" />
+                      <path d="M0 32v13" stroke="#d2b185" strokeWidth="5" strokeLinecap="round" />
+                      <ellipse
+                        rx="13"
+                        ry="19"
+                        fill="url(#racket-mesh)"
+                        stroke="currentColor"
+                        strokeWidth="3"
+                      />
+                    </g>
+                  </defs>
+                  <use href="#racket-frame" transform="translate(35 25) rotate(-37)" color="#e5a7b9" />
+                  <use href="#racket-frame" transform="translate(73 24) rotate(37)" color="#c9eb96" />
+                </svg>
+              </div>
+              <div className="kicker">
+                <span /> {mode === "practice" ? "PRACTICE" : "MULTIPLAYER"}
+              </div>
+              <h2>{mode === "online" ? "Phòng của bạn" : mode === "practice" ? "Đấu tập" : "Phòng chơi"}</h2>
+              <p>
+                {mode === "online"
+                  ? "Chia sẻ mã hoặc link để mời bạn bè."
+                  : mode === "practice"
+                    ? "Bạn điều khiển tay vợt Lime 1. Tích Nộ 100% để Smash!"
+                    : "Tạo một trận đánh đôi hoặc vào phòng của bạn bè."}
+              </p>
+            </div>
+
+            <div className="roomcontent">
+              {mode === "lobby" ? (
+                <>
+                  <div className="formatbar" role="group" aria-label="Chọn thể thức đấu">
+                    <button
+                      type="button"
+                      className={format === "1v1" ? "on" : ""}
+                      onClick={() => void changeFormat("1v1")}
+                    >
+                      <User /> 1v1 Đơn
+                    </button>
+                    <button
+                      type="button"
+                      className={format === "2v2" ? "on" : ""}
+                      onClick={() => void changeFormat("2v2")}
+                    >
+                      <UsersRound /> 2v2 Đôi
+                    </button>
+                  </div>
+                  <button
+                    className="bigbtn primary"
+                    disabled={busy}
+                    onClick={() => {
+                      unlock();
+                      void enter("create", "");
+                    }}
+                  >
+                    <Plus />
+                    {busy ? "Đang kết nối…" : "Tạo phòng mới (" + format + ")"}
+                  </button>
+                  <button
+                    className="bigbtn secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setCode("");
+                      setDialog("join");
+                    }}
+                  >
+                    <Hash />
+                    Nhập mã phòng
+                  </button>
+                  <div className="divider">
+                    <span />
+                    hoặc
+                    <span />
+                  </div>
+                  <button className="practicebtn" disabled={busy} onClick={startPractice}>
+                    <span className="boticon">
+                      <Cpu />
+                    </span>
+                    <span>
+                      <b>Đấu tập với máy ({format})</b>
+                      <small>{format === "1v1" ? "Solo 1v1 so tài ngay" : "Đánh đôi 2v2 với bot"}</small>
+                    </span>
+                    <ChevronRight className="chev" />
+                  </button>
+                </>
+              ) : mode === "practice" ? (
+                <>
+                  <div className="myplayer">
+                    <span className="portraitIcon">
+                      {activeFormat === "1v1" ? <User /> : <UsersRound />}
+                    </span>
+                    <span>
+                      <b>Lime 1</b>
+                      <small>
+                        {activeFormat === "1v1" ? "Bạn · Đấu đơn 1v1" : "Bạn · Đội Lime (2v2)"}
+                      </small>
+                    </span>
+                  </div>
+                  <p className="playtip">
+                    Dùng cần trái (hoặc WASD) chạy đón cầu trong vòng tròn nhịp. Đầy Nộ 100% và cầu trên
+                    cao để tung Jump Smash!
+                  </p>
+                  {m?.phase === "over" && (
+                    <button className="bigbtn primary" onClick={startPractice}>
+                      <RotateCcw />
+                      Chơi ván mới
+                    </button>
+                  )}
+                  <button className="bigbtn secondary" onClick={() => setDialog("leave")}>
+                    <DoorOpen />
+                    Về sảnh đấu
+                  </button>
+                </>
+              ) : (
+                room && (
+                  <>
+                    <div className="roomcode">
+                      <span>MÃ PHÒNG</span>
+                      <button onClick={() => copy(false)} aria-label={"Sao chép mã " + room.code}>
+                        {room.code}
+                        <Copy size={16} />
+                      </button>
+                    </div>
+                    <button className="bigbtn secondary compact" onClick={() => copy(true)}>
+                      <LinkIcon />
+                      Sao chép link mời
+                    </button>
+                    {room.host === room.seat && (!m || m.phase === "over") && (
+                      <div className="formatbar compactbar" role="group" aria-label="Thể thức phòng">
+                        <button
+                          type="button"
+                          className={activeFormat === "1v1" ? "on" : ""}
+                          onClick={() => void changeFormat("1v1")}
+                        >
+                          <User /> 1v1 Đơn
+                        </button>
+                        <button
+                          type="button"
+                          className={activeFormat === "2v2" ? "on" : ""}
+                          onClick={() => void changeFormat("2v2")}
+                        >
+                          <UsersRound /> 2v2 Đôi
+                        </button>
+                      </div>
+                    )}
+                    <div className="rosterhead">
+                      <b>
+                        Tay vợt ({activeFormat})
+                      </b>
+                      <div className="rostertools">
+                        <button
+                          type="button"
+                          className={"roommic" + (!micMuted ? " on" : "")}
+                          onClick={() => void toggleMic()}
+                          title={micMuted ? "Bật Mic thoại" : "Tắt Mic thoại"}
+                        >
+                          {micMuted ? <MicOff /> : <Mic />}
+                          {micMuted ? "Mic tắt" : "Mic bật"}
+                        </button>
+                        <span>
+                          {visibleSeats.filter((i) => room.players[i]).length}/{visibleSeats.length}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="roster">
+                      {visibleSeats.map((i) => {
+                        const p = room.players[i];
+                        const talk = speakingSeats[i] || (i === room.seat && !micMuted && speakingSeats[seat]);
+                        const voiceOn = room.voice?.[i] || (i === room.seat && !micMuted);
+                        return (
+                          <div
+                            key={i}
+                            className={
+                              (i < 2 ? "green " : "rose ") +
+                              (p ? "filled" : "empty") +
+                              (talk ? " talking" : "")
+                            }
+                          >
+                            <span className="persondot" />
+                            <span>
+                              {activeFormat === "1v1" ? (i < 2 ? "Lime" : "Hồng") : names[i]}
+                              {p && i === room.seat ? " · Bạn" : ""}
+                            </span>
+                            {p ? (
+                              voiceOn && (
+                                <small className={"voicebadge" + (talk ? " hot" : "")}>
+                                  <Mic />
+                                </small>
+                              )
+                            ) : (
+                              <small>Trống</small>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {(!m || m.phase === "over") &&
+                      (room.host === room.seat ? (
+                        <button
+                          className="bigbtn primary compact"
+                          disabled={busy || !roomFull}
+                          onClick={startOnline}
+                        >
+                          <Gamepad2 />
+                          {m
+                            ? "Đấu lại"
+                            : roomFull
+                              ? "Bắt đầu trận"
+                              : "Chờ đủ " + visibleSeats.length + " người"}
+                        </button>
+                      ) : (
+                        <p className="waitmsg">
+                          {roomFull
+                            ? "Đang chờ chủ phòng bắt đầu."
+                            : "Đang chờ đủ " + visibleSeats.length + " tay vợt."}
+                        </p>
+                      ))}
+                    <button className="textbtn" onClick={() => setDialog("leave")}>
+                      <DoorOpen size={16} />
+                      Rời phòng
+                    </button>
+                  </>
+                )
+              )}
+              {error && dialog !== "join" && (
+                <p className="err" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+
+            {mode === "lobby" && (
+              <div className="setpoint">
+                <Flag />
+                <span>
+                  <b>Điểm quyết định</b>
+                  <small>Hòa 20–20, thắng pha kế là thắng ván.</small>
+                </span>
+              </div>
+            )}
+          </aside>
+        </div>
+
+        <section className="guides">
+          <div className="sectionheading">
+            <div>
+              <Gamepad2 />
+              <h2>Điều khiển 2.5D & Tay cầm</h2>
+            </div>
+            <button onClick={openHelp}>
+              Luật chơi <ChevronRight size={14} />
+            </button>
+          </div>
+          <div className="moves">
+            {techniques.map((t, i) => (
+              <div key={t.name} className={"movecard move" + i}>
+                <span className="guideicon">
+                  <t.icon />
+                </span>
+                <div>
+                  <h3>{t.name}</h3>
+                  <p>{t.action}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <footer>
+          <span className="footbrand">
+            RALLY <i>21</i>
+          </span>
+          <span>Badminton Club · 2.5D</span>
+          <div className="footlines">
+            <i />
+            <i />
+            <i />
+          </div>
+        </footer>
+      </div>
+
+      {hint && (
+        <div className="toast" role="status">
+          {hint}
+        </div>
+      )}
+
+      {dialog === "join" && (
+        <Dialog
+          title="Vào phòng bạn bè"
+          close={() => {
+            setDialog(null);
+            setError("");
+          }}
+        >
+          <p>Nhập mã gồm 6 ký tự mà chủ phòng gửi cho bạn.</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              unlock();
+              (document.activeElement as HTMLElement)?.blur();
+              void enter("join", code);
+            }}
+          >
+            <label htmlFor="room-input">Mã phòng</label>
+            <input
+              id="room-input"
+              autoFocus
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={6}
+              placeholder="ABC234"
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+                setError("");
+              }}
+            />
+            {error && (
+              <p className="err" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="bigbtn primary" disabled={busy || code.length !== 6}>
+              <UsersRound />
+              {busy ? "Đang vào phòng…" : "Vào phòng"}
+            </button>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === "help" && (
+        <Dialog title="Hướng dẫn chơi 2.5D" close={() => setDialog(null)}>
+          <div className="helpintro">
+            <Trophy />
+            <p>
+              Mỗi pha cầu được <b>1 điểm</b>. Đội đầu tiên đạt <b>21 điểm</b> thắng ván. Khi hòa{" "}
+              <b>20–20</b>, pha kế tiếp quyết định thắng thua.
+            </p>
+          </div>
+          <p>
+            Dùng <b>cần trái</b> để di chuyển và chọn hướng đánh trái/phải. Bấm <b>Lướt</b> để xoạc chân cứu
+            cầu xa tầm. Canh đúng vòng tròn nhịp dưới bóng cầu để tích nhiều <b>Nộ</b> nhất.
+          </p>
+          <p>
+            <b>Tay cầm (Gamepad):</b> Cắm hoặc kết nối tay cầm Bluetooth trên điện thoại/PC là chơi được ngay (Cần trái di chuyển, LB/LT Lướt, A Phông, X Bỏ nhỏ, B/RB Ve trái, Y/RT Nộ Smash).
+          </p>
+          <div className="helpmoves">
+            {techniques.map((t, i) => (
+              <div key={i}>
+                <span className="guideicon">
+                  <t.icon />
+                </span>
+                <span>
+                  <b>
+                    {t.name} · {t.action}
+                  </b>
+                  <small>{t.text}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+          <small className="keynote">
+            <Keyboard size={17} />
+            Bàn phím PC: WASD / Mũi tên di chuyển · Shift/Space Lướt · J/K/L/U (1/2/3/4) đánh cầu.
+          </small>
+          <button className="bigbtn primary" onClick={() => setDialog(null)}>
+            <Check />
+            Đã hiểu
+          </button>
+        </Dialog>
+      )}
+
+      {dialog === "leave" && (
+        <Dialog
+          title={mode === "practice" ? "Kết thúc đấu tập?" : "Rời phòng đấu?"}
+          close={() => setDialog(null)}
+        >
+          <p>
+            {mode === "practice"
+              ? "Ván tập hiện tại sẽ kết thúc khi bạn về sảnh."
+              : "Nếu trận đang diễn ra, máy sẽ đánh thay vị trí của bạn."}
+          </p>
+          <button className="bigbtn primary" onClick={() => setDialog(null)}>
+            Tiếp tục chơi
+          </button>
+          <button className="bigbtn secondary" disabled={busy} onClick={leave}>
+            <DoorOpen />
+            Về sảnh đấu
+          </button>
+        </Dialog>
+      )}
+
+      {dialog === "settings" && (
+        <Dialog title="Cài đặt" close={() => setDialog(null)}>
+          <div className="settingsform">
+            <div className="settingrow">
+              <span>
+                <b>Âm thanh trận đấu</b>
+                <small>Tiếng vợt cầu, còi và khán giả</small>
+              </span>
+              <button
+                type="button"
+                className={"togglepill" + (enabled ? " on" : "")}
+                onClick={toggleSound}
+              >
+                {enabled ? "Đang bật" : "Đang tắt"}
+              </button>
+            </div>
+
+            <div className="settingrow">
+              <span>
+                <b>Nghe Voice Chat</b>
+                <small>Âm lượng thoại từ bạn bè trong phòng</small>
+              </span>
+              <button
+                type="button"
+                className={"togglepill" + (!voiceDeafened ? " on" : "")}
+                onClick={toggleVoiceDeafen}
+              >
+                {voiceDeafened ? "Đang tắt" : "Đang bật"}
+              </button>
+            </div>
+
+            <div className="settingrow">
+              <span>
+                <b>Chế độ Micro</b>
+                <small>Phím PC: M (Bật/Tắt) · V (Giữ nói)</small>
+              </span>
+              <div className="segpills">
+                <button
+                  type="button"
+                  className={!hudSettings.ptt ? "on" : ""}
+                  onClick={() => updateHudSettings({ ...hudSettings, ptt: false })}
+                >
+                  Bật/Tắt
+                </button>
+                <button
+                  type="button"
+                  className={hudSettings.ptt ? "on" : ""}
+                  onClick={() => {
+                    if (!micMuted) void handlePtt(false);
+                    updateHudSettings({ ...hudSettings, ptt: true });
+                  }}
+                >
+                  Giữ nói
+                </button>
+              </div>
+            </div>
+
+            <div className="settingrow">
+              <span>
+                <b>Thuận tay trái</b>
+                <small>Đổi bên Cần trái &amp; cụm Nút đánh</small>
+              </span>
+              <button
+                type="button"
+                className={"togglepill" + (hudSettings.leftHanded ? " on" : "")}
+                onClick={() =>
+                  updateHudSettings({ ...hudSettings, leftHanded: !hudSettings.leftHanded })
+                }
+              >
+                {hudSettings.leftHanded ? "Đã đảo" : "Mặc định"}
+              </button>
+            </div>
+
+            <label className="slidersetting">
+              <span>
+                <b>Kích thước nút</b>
+                <small>{Math.round(hudSettings.scale * 100)}%</small>
+              </span>
+              <input
+                type="range"
+                min={75}
+                max={130}
+                step={5}
+                value={Math.round(hudSettings.scale * 100)}
+                onChange={(e) =>
+                  updateHudSettings({ ...hudSettings, scale: Number(e.target.value) / 100 })
+                }
+              />
+            </label>
+
+            <label className="slidersetting">
+              <span>
+                <b>Độ mờ nút điều khiển</b>
+                <small>{Math.round(hudSettings.opacity * 100)}%</small>
+              </span>
+              <input
+                type="range"
+                min={45}
+                max={100}
+                step={5}
+                value={Math.round(hudSettings.opacity * 100)}
+                onChange={(e) =>
+                  updateHudSettings({ ...hudSettings, opacity: Number(e.target.value) / 100 })
+                }
+              />
+            </label>
+
+            <button
+              type="button"
+              className="bigbtn primary"
+              onClick={() => {
+                setDialog(null);
+                setEditingHud(true);
+                arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              <Move />
+              Tùy chỉnh vị trí nút trên sân
+            </button>
+
+            <button type="button" className="bigbtn secondary" onClick={resetHudSettings}>
+              <RotateCcw />
+              Đặt lại mặc định
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </main>
+  );
+}

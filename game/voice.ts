@@ -1,0 +1,322 @@
+export type VoiceSignal = {
+  id: number;
+  from: number;
+  to: number;
+  kind: "offer" | "answer" | "ice";
+  data: string;
+  ts: number;
+};
+
+type SendSignalFn = (to: number, kind: "offer" | "answer" | "ice", data: string) => Promise<void>;
+
+type PeerState = {
+  seat: number;
+  pc: RTCPeerConnection;
+  audio: HTMLAudioElement;
+  analyser: AnalyserNode | null;
+  buf: Uint8Array<ArrayBuffer> | null;
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  pendingIce: RTCIceCandidateInit[];
+  queue: Promise<void>;
+  sender: RTCRtpSender | null;
+};
+
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
+
+export class VoiceManager {
+  private peers = new Map<number, PeerState>();
+  private seenSignals = new Set<number>();
+  private localStream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private localAnalyser: AnalyserNode | null = null;
+  private localBuf: Uint8Array<ArrayBuffer> | null = null;
+  private muted = true;
+  private deafened = false;
+  private mySeat = 0;
+  private sendSignal: SendSignalFn | null = null;
+
+  private ensureAudioCtx() {
+    if (typeof window === "undefined") return null;
+    if (!this.audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctx) this.audioCtx = new Ctx();
+    }
+    if (this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
+  }
+
+  private attachAnalyser(stream: MediaStream): {
+    analyser: AnalyserNode | null;
+    buf: Uint8Array<ArrayBuffer> | null;
+  } {
+    const ctx = this.ensureAudioCtx();
+    if (!ctx) return { analyser: null, buf: null };
+    try {
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      return { analyser, buf: new Uint8Array(analyser.frequencyBinCount) };
+    } catch {
+      return { analyser: null, buf: null };
+    }
+  }
+
+  async enableMic(): Promise<{ ok: boolean; error?: string }> {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia
+    ) {
+      return { ok: false, error: "Trình duyệt cần HTTPS (hoặc localhost) để dùng Micro." };
+    }
+    try {
+      if (!this.localStream) {
+        this.localStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        const { analyser, buf } = this.attachAnalyser(this.localStream);
+        this.localAnalyser = analyser;
+        this.localBuf = buf;
+      }
+      this.muted = false;
+      const track = this.localStream.getAudioTracks()[0] ?? null;
+      if (track) track.enabled = true;
+
+      for (const peer of this.peers.values()) {
+        if (track) {
+          if (peer.sender) {
+            await peer.sender.replaceTrack(track).catch(() => {});
+          } else {
+            peer.sender = peer.pc.addTrack(track, this.localStream);
+          }
+        }
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Chưa được cấp quyền Micro." };
+    }
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.localStream) {
+      this.localStream.getAudioTracks().forEach((t) => {
+        t.enabled = !muted;
+      });
+    }
+  }
+
+  isMuted() {
+    return this.muted || !this.localStream;
+  }
+
+  setDeafened(deafened: boolean) {
+    this.deafened = deafened;
+    for (const p of this.peers.values()) {
+      p.audio.muted = deafened;
+    }
+  }
+
+  private createPeer(peerSeat: number): PeerState {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const audio = document.createElement("audio");
+    audio.autoplay = true;
+    audio.setAttribute("playsinline", "true");
+    audio.muted = this.deafened;
+
+    const entry: PeerState = {
+      seat: peerSeat,
+      pc,
+      audio,
+      analyser: null,
+      buf: null,
+      makingOffer: false,
+      ignoreOffer: false,
+      pendingIce: [],
+      queue: Promise.resolve(),
+      sender: null,
+    };
+
+    const track = this.localStream?.getAudioTracks()[0];
+    if (track && this.localStream) {
+      entry.sender = pc.addTrack(track, this.localStream);
+    } else {
+      pc.addTransceiver("audio", { direction: "recvonly" });
+    }
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && this.sendSignal) {
+        void this.sendSignal(peerSeat, "ice", JSON.stringify(ev.candidate));
+      }
+    };
+
+    pc.onnegotiationneeded = () => {
+      if (!this.sendSignal) return;
+      entry.queue = entry.queue
+        .then(async () => {
+          entry.makingOffer = true;
+          await pc.setLocalDescription();
+          if (pc.localDescription && this.sendSignal) {
+            await this.sendSignal(peerSeat, "offer", JSON.stringify(pc.localDescription));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          entry.makingOffer = false;
+        });
+    };
+
+    pc.ontrack = (ev) => {
+      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      audio.srcObject = stream;
+      void audio.play().catch(() => {});
+      const { analyser, buf } = this.attachAnalyser(stream);
+      entry.analyser = analyser;
+      entry.buf = buf;
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "failed") {
+        pc.restartIce();
+      }
+    };
+
+    this.peers.set(peerSeat, entry);
+    return entry;
+  }
+
+  private closePeer(peerSeat: number) {
+    const entry = this.peers.get(peerSeat);
+    if (!entry) return;
+    entry.pc.close();
+    entry.audio.srcObject = null;
+    entry.audio.remove();
+    this.peers.delete(peerSeat);
+  }
+
+  sync(
+    players: boolean[],
+    mySeat: number,
+    signals: VoiceSignal[],
+    sendSignal: SendSignalFn,
+  ) {
+    this.mySeat = mySeat;
+    this.sendSignal = sendSignal;
+
+    for (let s = 0; s < players.length; s++) {
+      if (s === mySeat) continue;
+      if (players[s]) {
+        if (!this.peers.has(s)) {
+          this.createPeer(s);
+        }
+      } else if (this.peers.has(s)) {
+        this.closePeer(s);
+      }
+    }
+
+    for (const sig of signals) {
+      if (this.seenSignals.has(sig.id)) continue;
+      this.seenSignals.add(sig.id);
+      if (this.seenSignals.size > 200) {
+        const first = this.seenSignals.values().next().value;
+        if (first !== undefined) this.seenSignals.delete(first);
+      }
+
+      const peer = this.peers.get(sig.from) ?? (players[sig.from] ? this.createPeer(sig.from) : null);
+      if (!peer) continue;
+
+      const polite = mySeat > sig.from;
+      peer.queue = peer.queue
+        .then(async () => {
+          if (sig.kind === "ice") {
+            const cand = JSON.parse(sig.data) as RTCIceCandidateInit;
+            if (peer.pc.remoteDescription) {
+              await peer.pc.addIceCandidate(cand).catch(() => {});
+            } else {
+              peer.pendingIce.push(cand);
+            }
+            return;
+          }
+
+          const desc = JSON.parse(sig.data) as RTCSessionDescriptionInit;
+          const readyForOffer =
+            !peer.makingOffer &&
+            (peer.pc.signalingState === "stable" || peer.ignoreOffer);
+          const offerCollision = sig.kind === "offer" && !readyForOffer;
+          peer.ignoreOffer = !polite && offerCollision;
+          if (peer.ignoreOffer) return;
+
+          await peer.pc.setRemoteDescription(desc);
+          while (peer.pendingIce.length > 0) {
+            const c = peer.pendingIce.shift()!;
+            await peer.pc.addIceCandidate(c).catch(() => {});
+          }
+          if (sig.kind === "offer") {
+            const track = this.localStream?.getAudioTracks()[0];
+            if (track && this.localStream && !peer.sender) {
+              peer.sender = peer.pc.addTrack(track, this.localStream);
+            }
+            await peer.pc.setLocalDescription();
+            if (peer.pc.localDescription && this.sendSignal) {
+              await this.sendSignal(sig.from, "answer", JSON.stringify(peer.pc.localDescription));
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  private sampleSpeaking(analyser: AnalyserNode | null, buf: Uint8Array<ArrayBuffer> | null): boolean {
+    if (!analyser || !buf) return false;
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = (buf[i] - 128) / 128;
+      sum += v * v;
+    }
+    return Math.sqrt(sum / buf.length) > 0.032;
+  }
+
+  getSpeakingSeats(): boolean[] {
+    const out = [false, false, false, false];
+    if (!this.isMuted() && this.localStream) {
+      out[this.mySeat] = this.sampleSpeaking(this.localAnalyser, this.localBuf);
+    }
+    if (!this.deafened) {
+      for (const p of this.peers.values()) {
+        out[p.seat] = this.sampleSpeaking(p.analyser, p.buf);
+      }
+    }
+    return out;
+  }
+
+  destroy() {
+    for (const s of [...this.peers.keys()]) this.closePeer(s);
+    this.seenSignals.clear();
+    if (this.localStream) {
+      this.localStream.getTracks().forEach((t) => t.stop());
+      this.localStream = null;
+    }
+    this.localAnalyser = null;
+    this.localBuf = null;
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    this.muted = true;
+  }
+}
