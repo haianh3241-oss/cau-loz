@@ -288,7 +288,7 @@ export default function Arena(props: Props) {
         ref={canvas}
         width={420}
         height={640}
-        aria-label="Sân cầu lông 2.5D. Dùng cần trái hoặc phím WASD để di chuyển, kết hợp các nút Phông, Bỏ nhỏ, Ve trái và Đập / Nộ Smash."
+        aria-label="Sân cầu lông 2.5D. Dùng cần trái hoặc phím WASD để di chuyển, kết hợp các nút Phông, Bỏ nhỏ, Ve cầu và Đập / Nộ Smash."
       />
     </div>
   );

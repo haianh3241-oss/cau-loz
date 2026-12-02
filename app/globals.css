@@ -187,6 +187,17 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none
   .toolicon{padding:0 8px}
   .hudtip{max-width:86vw;bottom:auto;top:46px;font-size:10px;padding:3px 9px}
 }
+@media(max-width:480px){
+  .hudbar{gap:4px}
+  .minibrand{gap:3px;padding:1px 2px}
+  .minibrand img{width:22px;height:22px}
+  .minibrand span{font-size:12px;letter-spacing:-0.4px}
+  .miniscore{gap:4px}
+  .digits.compactdigits{gap:3px}
+  .digits.compactdigits b{font-size:14px;padding:2px 5px}
+  .hudactions{gap:4px}
+  .roombtn,.toolicon{height:28px;padding:0 7px;font-size:11px;gap:4px}
+}
 @media(max-height:520px){
   .hudbar{height:calc(38px + env(safe-area-inset-top))}
   .courttag,.tooltext{display:none}
