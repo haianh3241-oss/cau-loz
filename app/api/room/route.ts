@@ -86,7 +86,7 @@ function parseFormat(f?: string): MatchFormat {
   return f === "1v1" ? "1v1" : "2v2";
 }
 
-function view(code: string, r: Room, seat: number, now: number) {
+function view(code: string, r: Room, seat: number, now: number, includeSignals = true) {
   const format = r.format ?? r.match?.format ?? "2v2";
   return {
     code,
@@ -97,7 +97,7 @@ function view(code: string, r: Room, seat: number, now: number) {
     players: r.players.map((p) => !!p && now - p.last < 30000),
     profiles: [0, 1, 2, 3].map((i) => r.profiles?.[i] ?? defaultProfileForSeat(i, !r.players[i])),
     voice: r.voice ?? [false, false, false, false],
-    signals: (r.signals ?? []).filter((s) => s.to === seat && now - s.ts < 25000),
+    signals: includeSignals ? (r.signals ?? []).filter((s) => s.to === seat && now - s.ts < 25000) : [],
     match: r.match,
     now,
   };
@@ -112,6 +112,19 @@ function validPoint(p: unknown): p is Point {
   );
 }
 
+function pushDirectSignal(code: string, sig: VoiceSig) {
+  const set = hub.subs.get(code) as Set<WsSub> | undefined;
+  if (!set || set.size === 0) return;
+  const raw = JSON.stringify({ t: "sig", signal: sig });
+  for (const client of set) {
+    if (client.ws.readyState === 1 && client.seat === sig.to) {
+      try {
+        client.ws.send(raw);
+      } catch {}
+    }
+  }
+}
+
 function broadcastRoom(code: string, r: Room, now: number) {
   const set = hub.subs.get(code) as Set<WsSub> | undefined;
   if (!set || set.size === 0) return;
@@ -121,7 +134,7 @@ function broadcastRoom(code: string, r: Room, now: number) {
     if (seat < 0) continue;
     client.seat = seat;
     try {
-      client.ws.send(JSON.stringify({ t: "room", ...view(code, r, seat, now) }));
+      client.ws.send(JSON.stringify({ t: "room", ...view(code, r, seat, now, false) }));
     } catch {}
   }
 }
@@ -133,7 +146,14 @@ function mutateRoom(
   key: string,
   data: RoomPayload,
   now: number,
-): { error?: { body: unknown; status: number }; seat: number; changed: boolean; hint?: string } {
+): {
+  error?: { body: unknown; status: number };
+  seat: number;
+  changed: boolean;
+  broadcast: boolean;
+  hint?: string;
+  rejectedSerial?: number;
+} {
   const roomFormat: MatchFormat = r.format ?? r.match?.format ?? "2v2";
   r.format = roomFormat;
   if (!r.voice) r.voice = [false, false, false, false];
@@ -142,11 +162,14 @@ function mutateRoom(
 
   let seat = r.players.findIndex((p) => p?.key === key);
   let changed = false;
+  let broadcast = false;
   let hint: string | undefined;
+  let rejectedSerial: number | undefined;
 
   if (r.match && r.match.version !== 3) {
     r.match = upgrade(r.match, now);
     changed = true;
+    broadcast = true;
   }
 
   const freshSignals = r.signals.filter((s) => now - s.ts < 25000);
@@ -162,6 +185,7 @@ function mutateRoom(
         r.voice![i] = false;
         r.profiles![i] = null;
         changed = true;
+        broadcast = true;
       }
     });
     seat = r.players.findIndex((p) => p?.key === key);
@@ -169,7 +193,7 @@ function mutateRoom(
 
   if (op === "join" && seat < 0) {
     if (r.match && r.match.phase !== "over") {
-      return { error: { body: { error: "Phòng này đang thi đấu." }, status: 409 }, seat, changed };
+      return { error: { body: { error: "Phòng này đang thi đấu." }, status: 409 }, seat, changed, broadcast };
     }
     const order = roomFormat === "1v1" ? [0, 2] : [0, 2, 1, 3];
     seat = order.find((i) => !r.players[i]) ?? -1;
@@ -181,11 +205,13 @@ function mutateRoom(
         },
         seat,
         changed,
+        broadcast,
       };
     }
     r.players[seat] = { key, last: now };
     r.profiles[seat] = sanitizeProfile(data.profile, seat);
     changed = true;
+    broadcast = true;
   }
 
   if (seat < 0) {
@@ -193,12 +219,14 @@ function mutateRoom(
       error: { body: { error: "Bạn đã rời phòng. Hãy vào lại bằng mã." }, status: 403 },
       seat,
       changed,
+      broadcast,
     };
   }
 
   if (op === "join" && data.profile) {
     r.profiles[seat] = sanitizeProfile(data.profile, seat);
     changed = true;
+    broadcast = true;
   }
 
   if (now - r.players[seat]!.last > 5000) {
@@ -208,6 +236,7 @@ function mutateRoom(
   if (!r.players[r.host] || now - r.players[r.host]!.last > 30000) {
     r.host = seat;
     changed = true;
+    broadcast = true;
   }
 
   if (
@@ -226,6 +255,7 @@ function mutateRoom(
         };
       }
       changed = true;
+      broadcast = true;
     }
   }
 
@@ -234,6 +264,7 @@ function mutateRoom(
     r.voice[seat] = false;
     r.profiles![seat] = null;
     changed = true;
+    broadcast = true;
     if (r.host === seat) {
       r.host = r.players.findIndex((p) => !!p && now - p.last < 30000);
     }
@@ -247,24 +278,28 @@ function mutateRoom(
       r.match.profiles[seat] = clean;
     }
     changed = true;
+    broadcast = true;
   } else if (op === "theme") {
-    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ chọn sân." }, status: 403 }, seat, changed };
+    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ chọn sân." }, status: 403 }, seat, changed, broadcast };
     const nextTheme: CourtTheme = parseTheme(data.theme);
     r.theme = nextTheme;
     if (r.match) r.match.theme = nextTheme;
     changed = true;
+    broadcast = true;
   } else if (op === "format") {
-    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ đổi thể thức." }, status: 403 }, seat, changed };
-    if (r.match && r.match.phase !== "over") return { error: { body: { error: "Đang trong trận đấu." }, status: 409 }, seat, changed };
+    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ đổi thể thức." }, status: 403 }, seat, changed, broadcast };
+    if (r.match && r.match.phase !== "over") return { error: { body: { error: "Đang trong trận đấu." }, status: 409 }, seat, changed, broadcast };
     const nextFormat = parseFormat(data.format);
     if (nextFormat === "1v1" && (r.players[1] || r.players[3])) {
-      return { error: { body: { error: "Đã có hơn 2 người trong phòng." }, status: 409 }, seat, changed };
+      return { error: { body: { error: "Đã có hơn 2 người trong phòng." }, status: 409 }, seat, changed, broadcast };
     }
     r.format = nextFormat;
     changed = true;
+    broadcast = true;
   } else if (op === "voice") {
     r.voice[seat] = !!data.active;
     changed = true;
+    broadcast = true;
   } else if (op === "signal") {
     const to = Number(data.to);
     if (
@@ -276,22 +311,24 @@ function mutateRoom(
       typeof data.data !== "string" ||
       data.data.length > 16000
     ) {
-      return { error: { body: { error: "Tín hiệu thoại không hợp lệ." }, status: 400 }, seat, changed };
+      return { error: { body: { error: "Tín hiệu thoại không hợp lệ." }, status: 400 }, seat, changed, broadcast };
     }
     const nextId = (r.sigSeq ?? 0) + 1;
     r.sigSeq = nextId;
-    r.signals.push({
+    const newSig: VoiceSig = {
       id: nextId,
       from: seat,
       to,
       kind: data.kind as VoiceSig["kind"],
       data: data.data,
       ts: now,
-    });
+    };
+    r.signals.push(newSig);
     if (r.signals.length > 48) r.signals = r.signals.slice(-48);
+    pushDirectSignal(code, newSig);
     changed = true;
   } else if (op === "start") {
-    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ bắt đầu trận." }, status: 403 }, seat, changed };
+    if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ bắt đầu trận." }, status: 403 }, seat, changed, broadcast };
     if (!r.match || r.match.phase === "over") {
       const reqSeats = roomFormat === "1v1" ? [0, 2] : [0, 1, 2, 3];
       if (reqSeats.some((idx) => !r.players[idx] || now - r.players[idx]!.last > 30000)) {
@@ -302,6 +339,7 @@ function mutateRoom(
           },
           seat,
           changed,
+          broadcast,
         };
       }
       const theme: CourtTheme = data.theme ? parseTheme(data.theme) : (r.theme ?? "garden");
@@ -311,17 +349,22 @@ function mutateRoom(
       );
       r.match = newMatch(now, theme, roomFormat, matchProfiles);
       changed = true;
+      broadcast = true;
     }
   } else if (op === "dash" && r.match && r.match.phase === "flight") {
     const dir = validPoint(data.dir) ? data.dir : { x: 0, y: -1 };
-    if (triggerDash(r.match, seat, dir, now)) changed = true;
+    if (triggerDash(r.match, seat, dir, now)) {
+      changed = true;
+      broadcast = true;
+    }
   } else if (op === "callout" && r.match && typeof data.text === "string" && CALLOUTS.has(data.text)) {
     r.match.players[seat].callout = { text: data.text, until: now + 1600 };
     changed = true;
+    broadcast = true;
   } else if (op === "hit" && r.match && r.match.serial === data.serial) {
     const tech = data.technique;
     if (!["clear", "drop", "backhand", "smash"].includes(tech ?? "")) {
-      return { error: { body: { error: "Kỹ thuật đánh không hợp lệ." }, status: 400 }, seat, changed };
+      return { error: { body: { error: "Kỹ thuật đánh không hợp lệ." }, status: 400 }, seat, changed, broadcast };
     }
     const aimX = Number.isFinite(data.aimX) ? Math.max(-1, Math.min(1, data.aimX!)) : 0;
     const clientAt = Number.isFinite(data.clientAt) ? data.clientAt : undefined;
@@ -338,11 +381,16 @@ function mutateRoom(
     );
     if (errMsg) {
       hint = errMsg;
+      rejectedSerial = data.serial;
     } else {
       changed = true;
+      broadcast = true;
     }
+  } else if (op === "hit" && r.match && Number.isFinite(data.serial) && r.match.serial !== data.serial) {
+    hint = "Đồng đội đã đỡ cầu!";
+    rejectedSerial = data.serial;
   } else if (!["get", "join", "hit"].includes(op)) {
-    return { error: { body: { error: "Thao tác không hợp lệ." }, status: 400 }, seat, changed };
+    return { error: { body: { error: "Thao tác không hợp lệ." }, status: 400 }, seat, changed, broadcast };
   }
 
   if (r.match) {
@@ -350,10 +398,13 @@ function mutateRoom(
       if (roomFormat === "1v1" && (idx === 1 || idx === 3)) return false;
       return !p || now - p.last > 24000;
     });
-    if (advanceRoomMatch(r.match, now, bots)) changed = true;
+    if (advanceRoomMatch(r.match, now, bots)) {
+      changed = true;
+      broadcast = true;
+    }
   }
 
-  return { seat, changed, hint };
+  return { seat, changed, broadcast, hint, rejectedSerial };
 }
 
 function handleRamOp(payload: RoomPayload): { status: number; body: unknown } {
@@ -405,11 +456,21 @@ function handleRamOp(payload: RoomPayload): { status: number; body: unknown } {
 
   if (res.changed) {
     touchRamRoom(entry, now + ttl);
-    if (op !== "get") broadcastRoom(code, r, now);
+  }
+  if (res.broadcast && op !== "get") {
+    broadcastRoom(code, r, now);
   }
 
-  const base = view(code, r, res.seat, now);
-  return { status: 200, body: res.hint ? { ...base, hint: res.hint } : base };
+  const base = view(code, r, res.seat, now, op !== "signal");
+  const out =
+    res.hint || res.rejectedSerial !== undefined
+      ? {
+          ...base,
+          ...(res.hint ? { hint: res.hint } : {}),
+          ...(res.rejectedSerial !== undefined ? { rejectedSerial: res.rejectedSerial } : {}),
+        }
+      : base;
+  return { status: 200, body: out };
 }
 
 hub.dispatcher = handleRamOp;

@@ -71,6 +71,7 @@ type Room = {
   match: Match | null;
   now: number;
   hint?: string;
+  rejectedSerial?: number;
 };
 type Mode = "lobby" | "practice" | "online";
 
@@ -432,11 +433,31 @@ export default function Game() {
       }
 
       const prev = roomRef.current?.match;
+      const rejectedPrediction =
+        data.rejectedSerial !== undefined && data.rejectedSerial === lastPredictedSerial.current;
+      const peerWonSerialRace =
+        !!prev &&
+        !!data.match &&
+        data.match.serial === prev.serial &&
+        !!data.match.flight &&
+        !!prev.flight &&
+        data.match.flight.sender !== data.seat &&
+        prev.flight.sender === data.seat;
+
+      if (rejectedPrediction || peerWonSerialRace) {
+        lastPredictedSerial.current = -1;
+        predictedAt.current = 0;
+        if (data.hint) notice(data.hint);
+      }
+
       if (
+        !rejectedPrediction &&
+        !data.hint &&
         prev &&
         data.match &&
+        data.match.phase === "flight" &&
         data.match.serial < prev.serial &&
-        Date.now() - predictedAt.current < 450
+        Date.now() - predictedAt.current < 320
       ) {
         data.match = prev;
       } else if (
@@ -450,7 +471,7 @@ export default function Game() {
         data.match.players[data.seat].vel = prev.players[data.seat].vel;
         const nowWall = Date.now();
         for (let i = 0; i < 4; i++) {
-          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 120) {
+          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 95) {
             data.match.players[i].pos = prev.players[i].pos;
             data.match.players[i].vel = prev.players[i].vel;
           }
@@ -503,7 +524,7 @@ export default function Game() {
         syncVoice(data);
       }
     },
-    [refreshHud, syncVoice, updateClockOffset],
+    [notice, refreshHud, syncVoice, updateClockOffset],
   );
 
   const booted = useRef(false);
@@ -689,6 +710,13 @@ export default function Game() {
           }
           return;
         }
+        if (msg.t === "sig" && msg.signal) {
+          const cur = roomRef.current;
+          if (cur) {
+            syncVoice({ ...cur, signals: [msg.signal as VoiceSignal] });
+          }
+          return;
+        }
         if (msg.t === "err") {
           if ([403, 404].includes(Number(msg.status) || 0)) {
             reset();
@@ -697,7 +725,9 @@ export default function Game() {
           return;
         }
         if (msg.t === "room") {
-          apply(msg as unknown as Room, 0);
+          const roomMsg = msg as unknown as Room;
+          apply(roomMsg, 0);
+          if (roomMsg.hint) notice(roomMsg.hint);
         }
       };
 
@@ -766,7 +796,7 @@ export default function Game() {
       } catch {}
       wsRef.current = null;
     };
-  }, [mode, room?.code, api, apply, reset, updateClockOffset]);
+  }, [mode, room?.code, api, apply, notice, reset, syncVoice, updateClockOffset]);
 
   useEffect(() => {
     if (mode !== "online") return;

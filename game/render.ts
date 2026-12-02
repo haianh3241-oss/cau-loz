@@ -1240,6 +1240,51 @@ function drawOutlinedShape(
   g.fill(p);
 }
 
+function solveTwoBoneIK(
+  rx: number,
+  ry: number,
+  tx: number,
+  ty: number,
+  l1: number,
+  l2: number,
+  bendSign: number,
+): { jx: number; jy: number; ex: number; ey: number } {
+  const dx = tx - rx;
+  const dy = ty - ry;
+  const rawD = Math.hypot(dx, dy) || 0.001;
+  const minD = Math.abs(l1 - l2) + 0.05;
+  const maxD = l1 + l2 - 0.05;
+  const d = clamp(rawD, minD, maxD);
+  const ux = dx / rawD;
+  const uy = dy / rawD;
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  return {
+    jx: rx + ux * a - uy * h * bendSign,
+    jy: ry + uy * a + ux * h * bendSign,
+    ex: rx + ux * d,
+    ey: ry + uy * d,
+  };
+}
+
+function drawLimbChain(
+  g: G,
+  pts: number[],
+  width: number,
+  outline: string,
+  shade: string,
+  skin: string,
+) {
+  line(g, pts, outline, width + 2.2);
+  line(g, pts, shade, width + 0.3);
+  line(
+    g,
+    pts.map((v, idx) => (idx % 2 === 0 ? v - 0.55 : v - 0.35)),
+    skin,
+    Math.max(1.5, width - 1.8),
+  );
+}
+
 function drawAthlete(
   g: G,
   i: number,
@@ -1263,6 +1308,7 @@ function drawAthlete(
   speaking: boolean,
   profile: PlayerProfile,
   callout?: string,
+  landscapeShort = false,
 ) {
   const lime = i < 2;
   const teamCol = lime ? "#b8f26b" : "#f596c7";
@@ -1275,8 +1321,9 @@ function drawAthlete(
   const speed = Math.hypot(velLocal.x, velLocal.y);
   const isMoving = running && speed > 0.035;
   const dir = front ? -1 : 1;
-  // Boost far-side minimum scale slightly so opponents across the net are crystal clear
-  const s = Math.max(0.74, groundPt.scale) * 1.14;
+  const s = landscapeShort
+    ? clamp(Math.max(0.68, groundPt.scale) * 1.2, 0.8, 1.46)
+    : Math.max(0.74, groundPt.scale) * 1.14;
 
   const fwMeta = getFootwearMeta(profile.footwear);
   const rkMeta = getRacketMeta(profile.racket);
@@ -1288,8 +1335,8 @@ function drawAthlete(
   const shadowShrink = clamp(1 - jumpPx / 120, 0.55, 1);
   oval(g, 2, 1.5, 17 * shadowShrink, 5.5 * shadowShrink, "#12342c66");
 
-  // Subtle dust puffs trailing behind fast movement or dash
-  if ((isMoving && speed > 0.17) || dashing) {
+  // Dust puffs behind fast steps or lunge dash
+  if ((isMoving && speed > 0.16) || dashing) {
     const ux = speed > 0.01 ? -velLocal.x / speed : 0;
     const uy = speed > 0.01 ? -velLocal.y / speed : 1;
     const pPhase = (clock * 9 + i) % 1;
@@ -1297,16 +1344,16 @@ function drawAthlete(
       g,
       ux * (10 + pPhase * 12),
       uy * (4 + pPhase * 5) - pPhase * 3,
-      3.5 * (1 - pPhase * 0.5),
-      2 * (1 - pPhase * 0.5),
+      3.4 * (1 - pPhase * 0.5),
+      1.9 * (1 - pPhase * 0.5),
       rooftop ? "#d8c8be66" : "#dcebd566",
     );
     oval(
       g,
       ux * (16 + pPhase * 9) + 3,
       uy * (6 + pPhase * 4) - 2,
-      2.4 * (1 - pPhase * 0.5),
-      1.5 * (1 - pPhase * 0.5),
+      2.3 * (1 - pPhase * 0.5),
+      1.4 * (1 - pPhase * 0.5),
       rooftop ? "#d8c8be44" : "#dcebd544",
     );
   }
@@ -1333,7 +1380,6 @@ function drawAthlete(
     g.stroke();
   }
 
-  // Direction indicator chevron under own foot ring while running
   if (own && isMoving) {
     const ang = Math.atan2(velLocal.y * 0.55, velLocal.x);
     const px = Math.cos(ang) * 21;
@@ -1351,7 +1397,6 @@ function drawAthlete(
     g.restore();
   }
 
-  // Own player compact stamina bar right below ring
   if (own) {
     const stPct = clamp(stamina / 100, 0, 1);
     g.fillStyle = "#0e1915d8";
@@ -1364,7 +1409,31 @@ function drawAthlete(
     g.fill();
   }
 
-  // Stumbling on the floor!
+  // Pelvis animation parameters shared across both legs & upper torso so joints never drift
+  const strideFreq = dashing ? 16 : isMoving ? clamp(10 + speed * 10, 11, 15.5) : 1.8;
+  const t = clock * strideFreq + i * 1.4;
+  const isSideMove = isMoving && Math.abs(velLocal.x) > Math.abs(velLocal.y) * 1.15 && !dashing;
+  const phase = Math.sin(swing * Math.PI);
+  const backhandSwing = swingType === "backhand" || swingType === "block";
+  const overheadSwing = swingType === "smash" || swingType === "jump_smash" || swingType === "clear";
+  const underhandSwing = swingType === "drop" || swingType === "serve";
+
+  const swingLean = swing > 0 ? dir * phase * (backhandSwing ? -0.1 : 0.12) : 0;
+  const leanAngle = clamp(
+    (isMoving ? velLocal.x * 0.23 : 0) + (dashing ? dir * 0.12 : 0) + swingLean,
+    -0.25,
+    0.25,
+  );
+  const crouch = dashing ? 3.2 : jumpPx > 4 ? -1.4 : serving && swing === 0 ? 2.0 : isMoving ? 1.4 : 0.4;
+  const bounce = dashing
+    ? 0.4
+    : isMoving
+      ? Math.abs(Math.sin(t)) * 2.1
+      : Math.abs(Math.sin(t)) * 0.7;
+
+  const pelvisX = leanAngle * 6.5;
+  const pelvisY = -17.6 - bounce + crouch;
+
   if (stumbling) {
     g.save();
     g.translate(0, -6);
@@ -1379,236 +1448,299 @@ function drawAthlete(
       oval(g, 7 + Math.cos(a) * 10, -10 + Math.sin(a) * 4, 2, 2, "#ffe169");
     }
     g.restore();
-    g.restore();
-    return;
-  }
+  } else {
+    g.save();
+    g.translate(0, -jumpPx / s);
 
-  if (dashing) {
-    line(g, [-16, -3, -29, 1], "#e6f8c8a0", 2);
-    line(g, [14, -5, 27, -1], "#e6f8c8a0", 2);
-  }
+    if (dashing) {
+      line(g, [-16, -3, -29, 1], "#e6f8c8a0", 2);
+      line(g, [14, -5, 27, -1], "#e6f8c8a0", 2);
+    }
 
-  g.translate(0, -jumpPx / s);
-  const leanAngle = (isMoving ? clamp(velLocal.x * 0.28, -0.18, 0.18) : 0) + (dashing ? dir * 0.14 : 0);
+    // 1. TWO-BONE IK LEGS (anchored directly to rotated Pelvis hip sockets -> zero hip separation!)
+    const hipRot = leanAngle * 0.7;
+    const cosH = Math.cos(hipRot);
+    const sinH = Math.sin(hipRot);
+    const lateralBend =
+      isSideMove && Math.abs(velLocal.x) > 0.08 ? -Math.sign(velLocal.x) : 0;
 
-  const strideFreq = dashing ? 17 : isMoving ? clamp(10 + speed * 11, 11, 16) : 1.7;
-  const t = clock * strideFreq + i;
-  const strideAmp = jumpPx > 4 ? 0.25 : dashing ? 1.3 : isMoving ? clamp(0.65 + speed * 1.1, 0.7, 1.25) : 0.16;
-  const leg = Math.sin(t) * strideAmp;
-  const bounce = isMoving ? Math.abs(Math.sin(t)) * 2.4 : Math.abs(leg) * 1.1;
+    for (const k of [-1, 1] as const) {
+      const hipX = pelvisX + cosH * (5.3 * k);
+      const hipY = pelvisY + sinH * (5.3 * k) + 1.2;
 
-  // Dynamic Legs with Knee-Lift + Crisp Outlines & Custom Footwear
-  for (const k of [-1, 1]) {
-    const phaseK = k === -1 ? t : t + Math.PI;
-    const stepX = Math.sin(phaseK) * (isMoving ? 4.4 : 0.9);
-    const liftY = jumpPx > 4 ? 3.5 : Math.max(0, Math.cos(phaseK)) * (isMoving ? 5.2 : 0.4);
-    const footX = 6.2 * k + stepX * (front ? -0.7 : 0.7);
-    const footY = -liftY + (dashing ? k * 2.5 : 0);
-    const kneeX = 6 * k + stepX * 0.45;
-    const kneeY = -8.5 - liftY * 0.45;
+      const phaseK = k === -1 ? t : t + Math.PI;
+      let footTx: number;
+      let footTy: number;
 
-    // Dark outline pass -> shade -> skin highlight
-    line(g, [k * 5.8, -16, kneeX, kneeY, footX, footY - 1.5], outline, 8.4);
-    line(g, [k * 5.8, -16, kneeX, kneeY, footX, footY - 1.5], shade, 6.2);
-    line(g, [k * 5.8 - 0.8, -15, kneeX - 0.8, kneeY, footX - 0.8, footY - 1.5], skin, 4.1);
+      if (jumpPx > 4) {
+        footTx = 5.8 * k + k * 2.2;
+        footTy = k === -1 ? -4.2 : -1.2;
+      } else if (dashing) {
+        const isLead = k === (dir > 0 ? 1 : -1);
+        footTx = isLead ? dir * 10.2 : -dir * 8.4;
+        footTy = isLead ? -0.6 : -2.2;
+      } else if (isSideMove) {
+        const slide = Math.sin(phaseK) * 6.2;
+        const lift = Math.max(0, Math.cos(phaseK)) * 3.4;
+        footTx = 5.6 * k + slide;
+        footTy = -lift;
+      } else {
+        const stepX = Math.sin(phaseK) * (isMoving ? 4.3 : 0.7);
+        const liftY = Math.max(0, Math.cos(phaseK)) * (isMoving ? 4.8 : 0.35);
+        footTx = 5.6 * k + stepX * (front ? -0.65 : 0.65);
+        footTy = -liftY;
+      }
 
-    if (fwMeta.kind === "barefoot") {
-      oval(g, footX, footY + 0.5, 4.1, 5.4, outline);
-      oval(g, footX, footY + 0.5, 3.2, 4.5, skin);
-    } else if (fwMeta.kind === "honeycomb") {
-      g.save();
-      g.translate(footX, footY + 0.8);
-      g.rotate(k * 0.14 + stepX * 0.05);
-      oval(g, 0, 0, 4.7, 6.1, outline);
-      oval(g, 0, 0, 3.8, 5.2, fwMeta.base);
-      oval(g, 0, -0.5, 2.5, 3.1, skin);
-      oval(g, -1.2, 2.2, 0.7, 0.7, fwMeta.accent);
-      oval(g, 1.2, 2.2, 0.7, 0.7, fwMeta.accent);
-      g.restore();
-    } else if (fwMeta.kind === "flipflop") {
-      g.save();
-      g.translate(footX, footY + 0.8);
-      g.rotate(k * 0.14 + stepX * 0.05);
-      oval(g, 0, 0.2, 4.5, 6.0, outline);
-      oval(g, 0, 0.2, 3.6, 5.1, fwMeta.base);
-      oval(g, 0, -0.6, 2.6, 3.1, skin);
-      line(g, [-2.2, -0.8, 0, -3.4, 2.2, -0.8], fwMeta.accent, 1.4);
-      g.restore();
+      const bendSign = lateralBend !== 0 ? lateralBend : k === -1 ? 0.85 : -0.85;
+      const legIK = solveTwoBoneIK(hipX, hipY, footTx, footTy, 9.6, 9.6, bendSign);
+
+      drawLimbChain(
+        g,
+        [hipX, hipY, legIK.jx, legIK.jy, legIK.ex, legIK.ey - 1.2],
+        5.8,
+        outline,
+        shade,
+        skin,
+      );
+
+      const footAngle = Math.atan2(legIK.ey - legIK.jy, legIK.ex - legIK.jx) - Math.PI * 0.5;
+
+      if (fwMeta.kind === "barefoot") {
+        oval(g, legIK.ex, legIK.ey + 0.5, 4.1, 5.2, outline);
+        oval(g, legIK.ex, legIK.ey + 0.5, 3.2, 4.3, skin);
+      } else if (fwMeta.kind === "honeycomb") {
+        g.save();
+        g.translate(legIK.ex, legIK.ey + 0.6);
+        g.rotate(k * 0.14 + footAngle * 0.35);
+        oval(g, 0, 0, 4.7, 5.9, outline);
+        oval(g, 0, 0, 3.8, 5.0, fwMeta.base);
+        oval(g, 0, -0.5, 2.5, 3.0, skin);
+        oval(g, -1.2, 2.0, 0.7, 0.7, fwMeta.accent);
+        oval(g, 1.2, 2.0, 0.7, 0.7, fwMeta.accent);
+        g.restore();
+      } else if (fwMeta.kind === "flipflop") {
+        g.save();
+        g.translate(legIK.ex, legIK.ey + 0.6);
+        g.rotate(k * 0.14 + footAngle * 0.35);
+        oval(g, 0, 0.2, 4.5, 5.8, outline);
+        oval(g, 0, 0.2, 3.6, 4.9, fwMeta.base);
+        oval(g, 0, -0.6, 2.5, 3.0, skin);
+        line(g, [-2.2, -0.8, 0, -3.2, 2.2, -0.8], fwMeta.accent, 1.4);
+        g.restore();
+      } else {
+        // Athletic sock aligned directly with lower shin vector Knee -> Ankle
+        const sockX = legIK.jx + (legIK.ex - legIK.jx) * 0.55;
+        const sockY = legIK.jy + (legIK.ey - legIK.jy) * 0.55;
+        line(g, [sockX, sockY, legIK.ex, legIK.ey], outline, 6.4);
+        line(g, [sockX, sockY, legIK.ex, legIK.ey], "#f0f5ea", 4.4);
+        g.save();
+        g.translate(legIK.ex, legIK.ey + 0.8);
+        g.rotate(k * 0.14 + footAngle * 0.35);
+        oval(g, 0.2, 0.4, 4.7, 6.0, outline);
+        oval(g, 0.3, 0.6, 3.8, 5.0, fwMeta.accent);
+        oval(g, -0.2, -0.4, 3.6, 4.6, fwMeta.base);
+        line(g, [-2.1, 1.1, 2.0, 1.1], fwMeta.accent, 1.5);
+        g.restore();
+      }
+    }
+
+    // 2. PELVIS + UPPER BODY HIERARCHY (all coordinates strictly relative to Pelvis (0, 0)!)
+    g.save();
+    g.translate(pelvisX, pelvisY);
+    g.rotate(leanAngle);
+
+    // Custom Bottoms centered on Pelvis (0, 0) covering hip sockets cleanly
+    const bCol = profile.bottomColor || "#324851";
+    if (profile.bottomStyle === "skirt") {
+      drawOutlinedShape(g, "M-10.5-1.5Q0-5.5 10.5-1.5L15.5 10.5Q0 13.5-15.5 10.5Z", bCol, outline, 2.2);
+      line(g, [-8.5, 9, -10.5, 0], "#ffffff30", 1);
+      line(g, [8.5, 9, 10.5, 0], "#ffffff30", 1);
+    } else if (profile.bottomStyle === "jogger") {
+      drawOutlinedShape(g, "M-10.5-1.5Q0-5.5 10.5-1.5L11.5 12.5 4 13.5 0 7-4 13.5-11.5 12.5Z", bCol, outline, 2.2);
     } else {
-      // Pro badminton sneaker + white athletic sock
-      line(g, [footX, footY - 4.2, footX, footY + 0.2], outline, 6.6);
-      line(g, [footX, footY - 4, footX, footY + 0.2], "#f0f5ea", 4.6);
-      g.save();
-      g.translate(footX, footY + 1);
-      g.rotate(k * 0.16 + stepX * 0.05);
-      oval(g, 0.2, 0.4, 4.8, 6.2, outline);
-      oval(g, 0.3, 0.6, 3.9, 5.2, fwMeta.accent);
-      oval(g, -0.2, -0.4, 3.7, 4.8, fwMeta.base);
-      line(g, [-2.2, 1.2, 2.0, 1.2], fwMeta.accent, 1.5);
-      g.restore();
+      drawOutlinedShape(g, "M-10.5-1.5Q0-5.5 10.5-1.5L12.5 8.5 4 9.5 0 5-4 9.5-12.5 8.5Z", bCol, outline, 2.2);
+      if (profile.bottomStyle === "stripe") {
+        line(g, [-10.8, -0.5, -12.2, 7.8], "#f6f8f0cc", 1.8);
+        line(g, [10.8, -0.5, 12.2, 7.8], "#f6f8f0cc", 1.8);
+      }
     }
-  }
 
-  g.save();
-  g.translate(0, -bounce);
-  g.rotate(leanAngle);
+    // Arm IK kinematics relative to Pelvis: Shoulders fixed cleanly on torso at (±10.5 * dir, -11.5)
+    const torsoTwist = swing > 0 ? (backhandSwing ? -dir * phase * 4.2 : dir * phase * 2.2) : 0;
+    const offShX = -10.5 * dir + torsoTwist * 0.4;
+    const offShY = -11.5;
+    const rkShX = 10.5 * dir - torsoTwist * 0.75;
+    const rkShY = -11.5;
 
-  // Custom Bottoms (shorts / stripe / jogger / skirt)
-  const bCol = profile.bottomColor || "#324851";
-  if (profile.bottomStyle === "skirt") {
-    drawOutlinedShape(g, "M-11-19Q0-23 11-19L16-6Q0-3-16-6Z", bCol, outline, 2.2);
-    line(g, [-9, -8, -11, -17], "#ffffff30", 1);
-    line(g, [9, -8, 11, -17], "#ffffff30", 1);
-  } else if (profile.bottomStyle === "jogger") {
-    drawOutlinedShape(g, "M-11-19Q0-23 11-19L12-4 4-3 0-10-4-3-12-4Z", bCol, outline, 2.2);
-  } else {
-    drawOutlinedShape(g, "M-11-19Q0-23 11-19L13-8 4-7 0-12-4-7-13-8Z", bCol, outline, 2.2);
-    if (profile.bottomStyle === "stripe") {
-      line(g, [-11.5, -18, -13, -9], "#f6f8f0cc", 1.8);
-      line(g, [11.5, -18, 13, -9], "#f6f8f0cc", 1.8);
+    const armPump = isMoving && swing === 0 ? Math.cos(t) * 3.8 : 0;
+    const offHandX = -13.2 * dir;
+    const offHandY =
+      overheadSwing && swing > 0
+        ? -17.5 + phase * 3.5
+        : -2.5 - armPump;
+    const offArmIK = solveTwoBoneIK(offShX, offShY, offHandX, offHandY, 7.8, 7.6, dir);
+
+    // Racket wrist target strictly bounded inside arm envelope + natural badminton arcs
+    let wristX = dir * (15.5 + phase * 3.5);
+    let wristY = -6.5 - phase * 6.5 + armPump * 0.35;
+    if (backhandSwing && swing > 0) {
+      wristX = dir * (6 - phase * 18);
+      wristY = -11.5 - phase * 3.5;
+    } else if (overheadSwing && swing > 0) {
+      const preT = swing < 0.35 ? swing / 0.35 : 0;
+      const strikeT = swing >= 0.35 ? (swing - 0.35) / 0.65 : 0;
+      if (swing < 0.35) {
+        wristX = dir * (14 - preT * 7.5);
+        wristY = -11 - preT * 12.5;
+      } else {
+        wristX = dir * (6.5 + Math.sin(strikeT * Math.PI) * 5.5);
+        wristY = -23.5 + strikeT * 18.5;
+      }
+    } else if (underhandSwing && swing > 0) {
+      wristX = dir * (16 + phase * 3);
+      wristY = -1 - phase * 5.5;
     }
-  }
 
-  // Swing & Arm Kinematics (pumping arms when running, dynamic overhead/backhand/scoop on swing)
-  const phase = Math.sin(swing * Math.PI);
-  const armPump = isMoving && swing === 0 ? Math.cos(t) * 4.5 : 0;
-  const backhandSwing = swingType === "backhand" || swingType === "block";
-  const overheadSwing = swingType === "smash" || swingType === "jump_smash" || swingType === "clear";
-  const underhandSwing = swingType === "drop" || swingType === "serve";
+    const rkBend = overheadSwing && swing > 0 ? dir : backhandSwing && swing > 0 ? -dir : dir;
+    const rkArmIK = solveTwoBoneIK(rkShX, rkShY, wristX, wristY, 8.2, 8.0, rkBend);
 
-  let hx = dir * (17 + phase * 6);
-  let hy = -23 - phase * 9 + armPump * 0.4;
-  if (backhandSwing && swing > 0) {
-    hx = -dir * (16 + phase * 8);
-    hy = -24 - phase * 4;
-  } else if (overheadSwing && swing > 0) {
-    hx = dir * (13 - phase * 4);
-    hy = jumpPx > 4 ? -39 - phase * 6 : -31 - phase * 11;
-  } else if (underhandSwing && swing > 0) {
-    hx = dir * (18 + phase * 5);
-    hy = -15 - phase * 7;
-  }
+    const drawOffArm = () => {
+      drawLimbChain(g, [offShX, offShY, offArmIK.jx, offArmIK.jy, offArmIK.ex, offArmIK.ey], 5.1, outline, shade, skin);
+      oval(g, offArmIK.ex, offArmIK.ey, 2.2, 2.2, skin);
+    };
 
-  // Off-hand arm
-  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -17 - armPump], outline, 7);
-  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -17 - armPump], shade, 5.2);
-  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -18 - armPump], skin, 4);
-
-  // Racket arm
-  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -21, hx, hy], outline, 7.2);
-  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -21, hx, hy], shade, 5.5);
-  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -22, hx, hy - 0.6], skin, 4.2);
-  line(g, [hx - 2 * dir, hy + 1, hx, hy - 0.5], "#f5e8c8", 3.5);
-
-  // Custom Torso
-  g.save();
-  g.translate(0, -32);
-  if (profile.shirtStyle === "shirtless") {
-    drawOutlinedShape(g, "M-5 0Q-11 1-14 6L-11 11-9 10-9 18Q0 21 9 17L9 9 11 10 14 6Q11 0 6-1Z", skin, outline, 2.2);
-    shape(g, "M-6 7Q0 9 6 7", shade);
-    if (!front) {
-      g.fillStyle = "#f5f4dcbb";
-      g.font = "bold 8px Arial";
-      g.textAlign = "center";
-      g.fillText(String((i % 2) + 1), 0, 14);
-    }
-  } else if (profile.shirtStyle === "tank") {
-    drawOutlinedShape(g, "M-5 0Q-9 1-11 5L-9 18Q0 21 9 17L11 5Q9 0 6-1Z", base, outline, 2.2);
-    shape(g, "M-4 0Q0 6 4 0Z", skin);
-  } else if (profile.shirtStyle === "sleeveless") {
-    drawOutlinedShape(g, "M-6 0Q-10 1-11 6L-9 18Q0 21 9 17L11 6Q10 0 6-1Z", base, outline, 2.2);
-    line(g, [-7, 1, -9, 7], "#ffffffaa", 1.4);
-    line(g, [7, 1, 9, 7], "#ffffffaa", 1.4);
-    shape(g, "M-4 0Q0 6 4 0Z", skin);
-  } else if (profile.shirtStyle === "polo") {
-    drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 18Q0 22 10 17L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
-    shape(g, "M-6-1L-2 4 0 1 2 4 6-1Z", "#ffffffcc");
-    if (front) line(g, [0, 2, 0, 8], "#00000055", 1.2);
-  } else {
-    // Classic Club Jersey
-    drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 18Q0 22 10 17L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
-    shape(g, "M-8 16Q0 19 9 15L9 18Q0 21-8 18Z", "#ffffff66");
-    shape(g, "M-5 0Q0 7 6 0L5-3-4-3Z", "#1f2b27");
-    if (front) shape(g, "M3 6l5-1-2 3-4 0Z", "#f4f6de");
-    else {
-      g.fillStyle = "#f8faee";
-      g.font = "bold 9px Arial";
-      g.textAlign = "center";
-      g.fillText(String((i % 2) + 1), 0, 13);
-    }
-  }
-  g.restore();
-
-  // Hair ponytail for female bot/seat variant
-  if (i === 1 || i === 2) {
-    oval(g, 9, -44, 5.7, 5.7, outline);
-    oval(g, 9, -44, 4.7, 4.7, hair);
-    drawOutlinedShape(g, "M9-44Q19-43 15-34Q13-38 9-38Z", hair, outline, 1.8);
-  }
-  oval(g, -9, -41, 3.2, 3.6, outline);
-  oval(g, -9, -41, 2.4, 2.8, skin);
-  oval(g, 9, -41, 3.2, 3.6, outline);
-  oval(g, 9, -41, 2.4, 2.8, skin);
-
-  // Head + Headband (headband carries team color so teams are clear from every angle!)
-  if (front) {
-    oval(g, 0, -42, 11.4, 11.1, outline);
-    oval(g, 0, -42, 10.3, 10, skin);
-    drawOutlinedShape(g, "M-10-41Q-13-49-6-54Q3-59 10-51Q13-47 10-41L7-47Q2-45-3-47Q-6-43-9-44Z", hair, outline, 1.8);
-    shape(g, "M-10-47Q1-50 10-47L10-44Q1-47-10-44Z", teamCol);
-    oval(g, -4.2, -41.5, 1.05, 1.35, "#261f23");
-    oval(g, 4.5, -41.8, 1.05, 1.35, "#261f23");
-    line(g, [-5.8, -44.2, -3.1, -44.8], hair, 0.9);
-    line(g, [3, -44.9, 6, -44.5], hair, 0.9);
-    g.strokeStyle = shade;
-    g.lineWidth = 1;
-    g.stroke(getPath("M-1-37Q1-35 3-37"));
-  } else {
-    oval(g, 0, -43, 11.7, 11.5, outline);
-    oval(g, 0, -43, 10.6, 10.4, hair);
-    shape(g, "M-9-48Q-5-57 5-52Q-2-53-8-46Z", "#ffffff25");
-    shape(g, "M-10-43Q0-40 10-45L10-42Q0-37-10-40Z", teamCol);
-    shape(g, "M-9-42l-6 3 2 1-2 3 7-5Z", teamCol);
-  }
-
-  // Sweat drops when exhausted
-  if (!rageActive && stamina <= 15) {
-    const dropY = -47 + ((clock * 14) % 8);
-    oval(g, -11, dropY, 1.6, 2.4, "#8ee8ff");
-    oval(g, 11, dropY - 2, 1.4, 2.1, "#8ee8ff");
-  }
-
-  if (hasRacket) {
     const racketAngle =
       backhandSwing && swing > 0
-        ? -dir * (0.9 + 2.2 * swing)
+        ? -dir * (0.85 + 2.1 * swing)
         : overheadSwing && swing > 0
-          ? dir * (-0.3 + 2.5 * swing)
+          ? swing < 0.35
+            ? dir * (0.3 - (swing / 0.35) * 1.1)
+            : dir * (-0.8 + ((swing - 0.35) / 0.65) * 2.8)
           : underhandSwing && swing > 0
-            ? dir * (1.2 - 1.1 * swing)
-            : dir * (0.74 + 1.8 * swing + leg * 0.07);
-    drawRacket(g, hx, hy, racketAngle, rkMeta.frame, rkMeta.grip);
+            ? dir * (1.25 - 1.15 * swing)
+            : dir * (0.68 + 1.5 * swing + (isMoving ? Math.sin(t) * 0.08 : 0));
+
+    const drawRacketArmAndRacket = () => {
+      drawLimbChain(g, [rkShX, rkShY, rkArmIK.jx, rkArmIK.jy, rkArmIK.ex, rkArmIK.ey], 5.3, outline, shade, skin);
+      line(g, [rkArmIK.ex - 1.5 * dir, rkArmIK.ey + 0.8, rkArmIK.ex, rkArmIK.ey - 0.4], "#f5e8c8", 3.4);
+      if (hasRacket) {
+        drawRacket(g, rkArmIK.ex, rkArmIK.ey, racketAngle, rkMeta.frame, rkMeta.grip);
+      }
+    };
+
+    const drawTorsoLayer = () => {
+      g.save();
+      g.translate(0, -16);
+      if (profile.shirtStyle === "shirtless") {
+        drawOutlinedShape(g, "M-5 0Q-11 1-14 6L-11 11-9 10-9 17Q0 19.5 9 16.5L9 9 11 10 14 6Q11 0 6-1Z", skin, outline, 2.2);
+        shape(g, "M-6 7Q0 9 6 7", shade);
+        if (!front) {
+          g.fillStyle = "#f5f4dcbb";
+          g.font = "bold 8px Arial";
+          g.textAlign = "center";
+          g.fillText(String((i % 2) + 1), 0, 14);
+        }
+      } else if (profile.shirtStyle === "tank") {
+        drawOutlinedShape(g, "M-5 0Q-9 1-11 5L-9 17Q0 19.5 9 16.5L11 5Q9 0 6-1Z", base, outline, 2.2);
+        shape(g, "M-4 0Q0 6 4 0Z", skin);
+      } else if (profile.shirtStyle === "sleeveless") {
+        drawOutlinedShape(g, "M-6 0Q-10 1-11 6L-9 17Q0 19.5 9 16.5L11 6Q10 0 6-1Z", base, outline, 2.2);
+        line(g, [-7, 1, -9, 7], "#ffffffaa", 1.4);
+        line(g, [7, 1, 9, 7], "#ffffffaa", 1.4);
+        shape(g, "M-4 0Q0 6 4 0Z", skin);
+      } else if (profile.shirtStyle === "polo") {
+        drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 17Q0 20 10 16.5L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
+        shape(g, "M-6-1L-2 4 0 1 2 4 6-1Z", "#ffffffcc");
+        if (front) line(g, [0, 2, 0, 8], "#00000055", 1.2);
+      } else {
+        drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 17Q0 20 10 16.5L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
+        shape(g, "M-8 15Q0 18 9 14L9 17Q0 19.5-8 17Z", "#ffffff66");
+        shape(g, "M-5 0Q0 7 6 0L5-3-4-3Z", "#1f2b27");
+        if (front) shape(g, "M3 6l5-1-2 3-4 0Z", "#f4f6de");
+        else {
+          g.fillStyle = "#f8faee";
+          g.font = "bold 9px Arial";
+          g.textAlign = "center";
+          g.fillText(String((i % 2) + 1), 0, 13);
+        }
+      }
+      g.restore();
+    };
+
+    // Depth-sorted arm/torso compositing so backhand & overhead swings never clip unnaturally
+    const racketInFront = backhandSwing && swing > 0 ? front : front || overheadSwing;
+    drawOffArm();
+    if (racketInFront) {
+      drawTorsoLayer();
+      drawRacketArmAndRacket();
+    } else {
+      drawRacketArmAndRacket();
+      drawTorsoLayer();
+    }
+
+    // 3. NECK + HEAD (slight counter-rotation to keep eyes level on shuttle!)
+    g.save();
+    g.translate(0, -25.5);
+    g.rotate(-leanAngle * 0.35);
+
+    if (i === 1 || i === 2) {
+      oval(g, 9, -2.5, 5.6, 5.6, outline);
+      oval(g, 9, -2.5, 4.6, 4.6, hair);
+      drawOutlinedShape(g, "M9-2.5Q19-1.5 15 7.5Q13 3.5 9 3.5Z", hair, outline, 1.8);
+    }
+    oval(g, -9, 0.5, 3.2, 3.6, outline);
+    oval(g, -9, 0.5, 2.4, 2.8, skin);
+    oval(g, 9, 0.5, 3.2, 3.6, outline);
+    oval(g, 9, 0.5, 2.4, 2.8, skin);
+
+    if (front) {
+      oval(g, 0, -0.5, 11.4, 11.1, outline);
+      oval(g, 0, -0.5, 10.3, 10, skin);
+      drawOutlinedShape(g, "M-10 0.5Q-13-7.5-6-12.5Q3-17.5 10-9.5Q13-5.5 10 0.5L7-5.5Q2-3.5-3-5.5Q-6-1.5-9-2.5Z", hair, outline, 1.8);
+      shape(g, "M-10-5.5Q1-8.5 10-5.5L10-2.5Q1-5.5-10-2.5Z", teamCol);
+      oval(g, -4.2, 0, 1.05, 1.35, "#261f23");
+      oval(g, 4.5, -0.3, 1.05, 1.35, "#261f23");
+      line(g, [-5.8, -2.7, -3.1, -3.3], hair, 0.9);
+      line(g, [3, -3.4, 6, -3.0], hair, 0.9);
+      g.strokeStyle = shade;
+      g.lineWidth = 1;
+      g.stroke(getPath("M-1 4.5Q1 6.5 3 4.5"));
+    } else {
+      oval(g, 0, -1.5, 11.7, 11.5, outline);
+      oval(g, 0, -1.5, 10.6, 10.4, hair);
+      shape(g, "M-9-6.5Q-5-15.5 5-10.5Q-2-11.5-8-4.5Z", "#ffffff25");
+      shape(g, "M-10-1.5Q0 1.5 10-3.5L10-0.5Q0 4.5-10 1.5Z", teamCol);
+      shape(g, "M-9-0.5l-6 3 2 1-2 3 7-5Z", teamCol);
+    }
+
+    if (!rageActive && stamina <= 15) {
+      const dropY = -5.5 + ((clock * 14) % 8);
+      oval(g, -11, dropY, 1.6, 2.4, "#8ee8ff");
+      oval(g, 11, dropY - 2, 1.4, 2.1, "#8ee8ff");
+    }
+    g.restore();
+
+    if (swing > 0.05 && swing < 0.85) {
+      g.strokeStyle = backhandSwing ? "#f4a4ebcc" : rkMeta.trail + "aa";
+      g.lineWidth = 2.2;
+      g.beginPath();
+      g.arc(0, -12, 22, -Math.PI * 0.85, -Math.PI * 0.15);
+      g.stroke();
+    }
+
+    if (serving && hasRacket) oval(g, -14 * dir, 0, 2.9, 2.1, "#ffedb0");
+
+    g.restore(); // End Pelvis transform
+    g.restore(); // End Jump lift
   }
 
-  if (swing > 0.05 && swing < 0.85) {
-    g.strokeStyle = backhandSwing ? "#f4a4ebcc" : rkMeta.trail + "aa";
-    g.lineWidth = 2.2;
-    g.beginPath();
-    g.arc(0, -28, 22, -Math.PI * 0.85, -Math.PI * 0.15);
-    g.stroke();
-  }
-
-  if (serving && hasRacket) oval(g, -14 * dir, -16, 2.9, 2.1, "#ffedb0");
-
-  g.restore(); // End body bounce + lean transform (keep nameplate level above head!)
-
-  // Crisp Nameplate above every player's head (with team color border + optional speaking indicator)
+  // Crisp Nameplate above every player's head (always stays level & clear)
   const displayName = (profile.name || (own ? "Bạn" : `VĐV ${i + 1}`)).slice(0, 14);
   g.font = "bold 9px Arial, sans-serif";
   const nameTextW = g.measureText(displayName).width;
   const micPad = speaking ? 11 : 0;
   const pillW = Math.max(28, nameTextW + 12 + micPad);
-  const pillY = -68 - bounce;
+  const pillY = stumbling ? -30 : -67 - jumpPx / s - bounce + crouch;
   g.fillStyle = own ? "#132920ee" : "#11161be8";
   g.strokeStyle = teamCol;
   g.lineWidth = own ? 1.6 : 1.3;
@@ -2004,6 +2136,23 @@ function drawLayer6Shuttle(
     shot === "jump_smash" ? "#ffbe5c" : shot === "smash" ? "#ffe270" : "#ffe3a1",
   );
   g.restore();
+
+  // Top-edge indicator if high clear apex briefly rises near upper margin in compact landscape
+  if (sp.y < 10 && m?.phase === "flight") {
+    const ix = clamp(sp.x, 18, cam.w - 18);
+    g.save();
+    g.fillStyle = "#ffe58f";
+    g.strokeStyle = "#17201e";
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.moveTo(ix, 5);
+    g.lineTo(ix - 5, 13);
+    g.lineTo(ix + 5, 13);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.restore();
+  }
 }
 
 // LAYER 7: Foreground leaves / sunset vignette / floating callouts
@@ -2311,6 +2460,7 @@ export function render(
       v.speaking,
       v.profile,
       v.callout,
+      cam.landscapeShort,
     );
 
   athletes.filter((v) => v.locY < 0.5).forEach(drawOne);

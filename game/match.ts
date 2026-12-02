@@ -436,10 +436,27 @@ export function canJumpSmashNow(m: Match, seat: number, now: number): boolean {
 // Kept exported under original name for callers/tests checking smash readiness
 export const canSmashNow = canJumpSmashNow;
 
-function spawnDroppedRacket(p: PlayerState, seat: number, dirLocal: Point, now: number) {
+function seededUnit(a: number, b: number, salt = 0): number {
+  let x =
+    (Math.imul(a | 0, 374761393) +
+      Math.imul(b | 0, 668265263) +
+      Math.imul(salt | 0, 2147483647)) |
+    0;
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+function spawnDroppedRacket(
+  p: PlayerState,
+  seat: number,
+  dirLocal: Point,
+  now: number,
+  serial: number,
+) {
   const qMe = local(p.pos, seat);
-  const ang = Math.atan2(dirLocal.y, dirLocal.x) + (Math.random() - 0.5) * 0.9;
-  const throwDist = 0.2 + Math.random() * 0.08;
+  const ang =
+    Math.atan2(dirLocal.y, dirLocal.x) + (seededUnit(serial, seat, 3) - 0.5) * 0.9;
+  const throwDist = 0.2 + seededUnit(serial, seat, 7) * 0.08;
   const qLand: Point = {
     x: clamp(qMe.x + Math.cos(ang) * throwDist, 0.04, 0.96),
     y: clamp(qMe.y + Math.sin(ang) * throwDist, 0.56, 0.98),
@@ -482,7 +499,7 @@ export function triggerDash(m: Match, seat: number, dirLocal: Point, now: number
     p.swingType = "stumble";
     p.swingAt = now;
     if (!p.droppedRacket) {
-      spawnDroppedRacket(p, seat, { x: dx, y: dy }, now);
+      spawnDroppedRacket(p, seat, { x: dx, y: dy }, now, m.serial);
     }
     m.lastEvent = { type: "stumble", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 1800 };
     m.lastQuality = { seat, label: "VẤP NGÃ!", until: now + 1000 };
@@ -591,6 +608,35 @@ export function movePlayerLocal(
       m.lastQuality = { seat, label: "NHẶT VỢT!", until: now + 650 };
     }
   }
+}
+
+/**
+ * Dead-reckoning step for remote human players between P2P/WebSocket position updates.
+ * Keeps movement fluid at 60-120FPS while gently damping stale velocities after 60ms.
+ */
+export function stepRemotePlayer(
+  m: Match,
+  seat: number,
+  dtMs: number,
+  now: number,
+  staleMs: number,
+) {
+  if (dtMs <= 0 || m.phase !== "flight") return;
+  const p = m.players[seat];
+  if (!p || now < p.stumbleUntil) return;
+  const dt = Math.min(dtMs, 60) / 1000;
+  const speedSq = p.vel.x * p.vel.x + p.vel.y * p.vel.y;
+  if (speedSq < 1e-5) return;
+
+  const damp = staleMs > 60 ? Math.exp(-9 * dt) : 1;
+  p.vel = { x: p.vel.x * damp, y: p.vel.y * damp };
+  p.pos = clampHalfCourt(
+    {
+      x: p.pos.x + p.vel.x * dt,
+      y: p.pos.y + p.vel.y * dt,
+    },
+    seat,
+  );
 }
 
 export function reachInfo(m: Match, seat: number, now: number) {
@@ -733,7 +779,7 @@ function buildTargetAndArc(
     if (player.rageActive && current.height >= NET_HEIGHT + 0.01) {
       const out = computeOutOffset(aimX, quality, player.stamina, true, false);
       const targetX = clamp(baseTargetX + out.dx, -0.06, 1.06);
-      const targetY = clamp(0.24 - aimX * 0.01 + (Math.random() - 0.5) * 0.04, 0.16, 0.34);
+      const targetY = clamp(0.24 - aimX * 0.01 + (seededUnit(m.serial, seat, 11) - 0.5) * 0.04, 0.16, 0.34);
       return {
         shot: "jump_smash" as Shot,
         target: local({ x: targetX, y: targetY }, seat),
@@ -996,7 +1042,11 @@ export function hit(
   }
   if (m.phase === "serve") {
     if (m.server !== seat) return "Đợi tay vợt giao cầu.";
-    launchShot(m, seat, input, now);
+    const evalServeNow =
+      typeof clientAt === "number" && Number.isFinite(clientAt)
+        ? clamp(clientAt, now - 220, now + 45)
+        : now;
+    launchShot(m, seat, input, evalServeNow);
     return null;
   }
   const f = m.flight;
@@ -1014,8 +1064,14 @@ export function hit(
 
   const info = reachInfo(m, seat, evalNow);
   if (info.reachable) {
-    // Rare ~12% rim-whiff only when exhausted & lunging at extreme edge late
-    if (!player.rageActive && player.stamina <= 0.5 && info.quality === "late" && info.dist > 0.14 && Math.random() < 0.12) {
+    // Deterministic rare rim-whiff only when exhausted & lunging at extreme edge late
+    if (
+      !player.rageActive &&
+      player.stamina <= 0.5 &&
+      info.quality === "late" &&
+      info.dist > 0.14 &&
+      seededUnit(m.serial, seat, 29) < 0.12
+    ) {
       player.swingAt = now;
       player.swingType = "miss";
       m.lastEvent = { type: "whiff", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 500 };

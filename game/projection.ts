@@ -19,6 +19,7 @@ export type Camera25D = {
   sinPitch: number;
   focal: number;
   centerY: number;
+  landscapeShort: boolean;
 };
 
 // Real court meters: width 6.1m (x in [0,1]), length 13.4m (y in [0,1]), height Z in meters (1.55m net = 0.092 norm)
@@ -32,17 +33,20 @@ export function createCamera(
   shakeX = 0,
   shakeY = 0,
 ): Camera25D {
-  const pitch = (22.5 * Math.PI) / 180;
+  const landscapeShort = h < 540 && w > h * 1.15;
+  const pitchDeg = landscapeShort ? 30 : 22.5;
+  const pitch = (pitchDeg * Math.PI) / 180;
   const cosPitch = Math.cos(pitch);
   const sinPitch = Math.sin(pitch);
   // Lock static world camera center so cached Offscreen background stays pixel-aligned at 60FPS
   const camX = 0;
   const parallaxX = 0;
-  const camY = -5.85;
-  const camZ = 4.68;
-  const landscapeShort = h < 520 && w > h * 1.2;
-  const focal = landscapeShort ? Math.min(w * 0.94, h * 0.76) : Math.min(w * 1.14, h * 0.72);
-  const centerY = (landscapeShort ? h * 0.53 : h * 0.49) + shakeY;
+  const camY = landscapeShort ? -3.95 : -5.85;
+  const camZ = landscapeShort ? 6.25 : 4.68;
+  const focal = landscapeShort
+    ? Math.max(220, Math.min((w - 276) * 0.94, h * 1.04))
+    : Math.min(w * 1.14, h * 0.72);
+  const centerY = (landscapeShort ? h * 0.405 : h * 0.49) + shakeY;
   const horizonY = centerY - (sinPitch / cosPitch) * focal;
   const baseW = Math.min(w * 0.96, h * 0.68);
   const courtH = h * 0.44;
@@ -65,6 +69,7 @@ export function createCamera(
     sinPitch,
     focal,
     centerY,
+    landscapeShort,
   };
 }
 
@@ -79,7 +84,11 @@ export function project(
 ): { x: number; y: number; scale: number } {
   const xm = (p.x - 0.5) * COURT_W_M;
   const ym = (1 - p.y) * COURT_L_M;
-  const zm = (p.z ?? 0) * Z_TO_M;
+  const rawZ = p.z ?? 0;
+  // Compress extreme lob altitude slightly in compact landscape so shuttlecock apex never clips above HUD
+  const effZ =
+    cam.landscapeShort && rawZ > 0.12 ? 0.12 + (rawZ - 0.12) * 0.48 : rawZ;
+  const zm = effZ * Z_TO_M;
 
   const dx = xm - cam.camX;
   const dy = ym - cam.camY;

@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 import {
   movePlayerLocal,
+  stepRemotePlayer,
   type CourtTheme,
   type Match,
   type MatchEvent,
@@ -87,6 +88,15 @@ export default function Arena(props: Props) {
     let lastFrameMs = performance.now();
     let padReportAt = 0;
     let lastMoveSentAt = 0;
+    let lastSentVel: Point = { x: 0, y: 0 };
+    let idleSentCount = 2;
+    const prevNetPos: Point[] = [
+      { x: 0.3, y: 0.73 },
+      { x: 0.72, y: 0.83 },
+      { x: 0.28, y: 0.22 },
+      { x: 0.71, y: 0.33 },
+    ];
+    const lastNetAt = [0, 0, 0, 0];
     const smoothPositions: Point[] = [
       { x: 0.3, y: 0.73 },
       { x: 0.72, y: 0.83 },
@@ -136,11 +146,23 @@ export default function Arena(props: Props) {
 
         if (m.phase === "flight" || m.phase === "serve") {
           movePlayerLocal(m, p.seat, m.phase === "flight" ? moveVec : { x: 0, y: 0 }, dtMs, now, true);
-          if (m.phase === "flight" && p.onLocalMove && ms - lastMoveSentAt >= 48) {
+          if (m.phase === "flight" && p.onLocalMove) {
             const me = m.players[p.seat];
             if (me) {
-              lastMoveSentAt = ms;
-              p.onLocalMove(me.pos, me.vel);
+              const spd = Math.hypot(me.vel.x, me.vel.y);
+              const prevSpd = Math.hypot(lastSentVel.x, lastSentVel.y);
+              const sharpTurn =
+                spd > 0.05 &&
+                prevSpd > 0.05 &&
+                (me.vel.x * lastSentVel.x + me.vel.y * lastSentVel.y) / (spd * prevSpd) < 0.7;
+              const startOrStop = (spd > 0.03) !== (prevSpd > 0.03);
+              const due = ms - lastMoveSentAt >= 33;
+              if (sharpTurn || startOrStop || (due && (spd > 0.03 || idleSentCount < 2))) {
+                lastMoveSentAt = ms;
+                lastSentVel = { x: me.vel.x, y: me.vel.y };
+                idleSentCount = spd > 0.03 ? 0 : idleSentCount + 1;
+                p.onLocalMove(me.pos, me.vel);
+              }
             }
           }
         }
@@ -174,16 +196,29 @@ export default function Arena(props: Props) {
           }
         }
 
-        // Smooth 60FPS interpolation + short velocity lead for remote players
-        const blend = 1 - Math.exp(-16 * (dtMs / 1000));
+        // Continuous 60-120FPS dead-reckoning + crisp smoothing for all remote players
+        const blend = 1 - Math.exp(-20 * (dtMs / 1000));
+        const isOnlineMatch = !p.onTickPractice;
         for (let i = 0; i < 4; i++) {
           const ps = m.players[i];
           if (!ps) continue;
           if (!smoothInit || i === p.seat || m.phase !== "flight") {
             smoothPositions[i] = { x: ps.pos.x, y: ps.pos.y };
+            prevNetPos[i] = { x: ps.pos.x, y: ps.pos.y };
+            lastNetAt[i] = ms;
           } else {
-            const tx = ps.pos.x + ps.vel.x * 0.018;
-            const ty = ps.pos.y + ps.vel.y * 0.018;
+            const netMoved =
+              Math.abs(ps.pos.x - prevNetPos[i].x) > 1e-5 ||
+              Math.abs(ps.pos.y - prevNetPos[i].y) > 1e-5;
+            if (netMoved) {
+              lastNetAt[i] = ms;
+            } else if (isOnlineMatch) {
+              stepRemotePlayer(m, i, dtMs, now, ms - lastNetAt[i]);
+            }
+            prevNetPos[i] = { x: ps.pos.x, y: ps.pos.y };
+
+            const tx = ps.pos.x + ps.vel.x * 0.012;
+            const ty = ps.pos.y + ps.vel.y * 0.012;
             const cur = smoothPositions[i];
             if (Math.hypot(tx - cur.x, ty - cur.y) > 0.25) {
               smoothPositions[i] = { x: ps.pos.x, y: ps.pos.y };

@@ -139,7 +139,7 @@ setInterval(() => {
   if (hub.subs.size > 0 && hub.tickActive) {
     hub.tickActive(Date.now());
   }
-}, 120);
+}, 33);
 
 server.listen(port, hostname, () => {
   console.log(`Cầu loz ready on http://${hostname}:${port}`);
