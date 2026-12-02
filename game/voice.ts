@@ -7,11 +7,25 @@ export type VoiceSignal = {
   ts: number;
 };
 
+export type P2PGamePacket =
+  | { t: "pos"; seat: number; x: number; y: number; vx: number; vy: number }
+  | {
+      t: "hit";
+      seat: number;
+      technique: string;
+      aimX: number;
+      pos: { x: number; y: number };
+      serial: number;
+      at: number;
+    }
+  | { t: "dash"; seat: number; dir: { x: number; y: number }; pos: { x: number; y: number } };
+
 type SendSignalFn = (to: number, kind: "offer" | "answer" | "ice", data: string) => Promise<void>;
 
 type PeerState = {
   seat: number;
   pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
   audio: HTMLAudioElement;
   analyser: AnalyserNode | null;
   buf: Uint8Array<ArrayBuffer> | null;
@@ -38,6 +52,7 @@ export class VoiceManager {
   private deafened = false;
   private mySeat = 0;
   private sendSignal: SendSignalFn | null = null;
+  private onGamePacket: ((pkt: P2PGamePacket) => void) | null = null;
 
   private ensureAudioCtx() {
     if (typeof window === "undefined") return null;
@@ -131,6 +146,19 @@ export class VoiceManager {
     }
   }
 
+  private wireDataChannel(entry: PeerState, dc: RTCDataChannel) {
+    entry.dc = dc;
+    dc.onmessage = (ev) => {
+      if (!this.onGamePacket || typeof ev.data !== "string") return;
+      try {
+        this.onGamePacket(JSON.parse(ev.data) as P2PGamePacket);
+      } catch {}
+    };
+    dc.onclose = () => {
+      if (entry.dc === dc) entry.dc = null;
+    };
+  }
+
   private createPeer(peerSeat: number): PeerState {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const audio = document.createElement("audio");
@@ -141,6 +169,7 @@ export class VoiceManager {
     const entry: PeerState = {
       seat: peerSeat,
       pc,
+      dc: null,
       audio,
       analyser: null,
       buf: null,
@@ -149,6 +178,16 @@ export class VoiceManager {
       pendingIce: [],
       queue: Promise.resolve(),
       sender: null,
+    };
+
+    if (this.mySeat < peerSeat) {
+      const dc = pc.createDataChannel("game", { ordered: false, maxRetransmits: 0 });
+      this.wireDataChannel(entry, dc);
+    }
+    pc.ondatachannel = (ev) => {
+      if (ev.channel.label === "game") {
+        this.wireDataChannel(entry, ev.channel);
+      }
     };
 
     const track = this.localStream?.getAudioTracks()[0];
@@ -202,10 +241,35 @@ export class VoiceManager {
   private closePeer(peerSeat: number) {
     const entry = this.peers.get(peerSeat);
     if (!entry) return;
+    try {
+      entry.dc?.close();
+    } catch {}
     entry.pc.close();
     entry.audio.srcObject = null;
     entry.audio.remove();
     this.peers.delete(peerSeat);
+  }
+
+  sendGamePacket(pkt: P2PGamePacket): boolean {
+    let sent = false;
+    let raw: string | null = null;
+    for (const p of this.peers.values()) {
+      if (p.dc && p.dc.readyState === "open") {
+        if (raw === null) raw = JSON.stringify(pkt);
+        try {
+          p.dc.send(raw);
+          sent = true;
+        } catch {}
+      }
+    }
+    return sent;
+  }
+
+  hasOpenGameChannel(): boolean {
+    for (const p of this.peers.values()) {
+      if (p.dc && p.dc.readyState === "open") return true;
+    }
+    return false;
   }
 
   sync(
@@ -213,9 +277,11 @@ export class VoiceManager {
     mySeat: number,
     signals: VoiceSignal[],
     sendSignal: SendSignalFn,
+    onGamePacket?: (pkt: P2PGamePacket) => void,
   ) {
     this.mySeat = mySeat;
     this.sendSignal = sendSignal;
+    if (onGamePacket) this.onGamePacket = onGamePacket;
 
     for (let s = 0; s < players.length; s++) {
       if (s === mySeat) continue;
@@ -291,13 +357,16 @@ export class VoiceManager {
     return Math.sqrt(sum / buf.length) > 0.032;
   }
 
-  getSpeakingSeats(): boolean[] {
+  getSpeakingSeats(voiceFlags?: boolean[]): boolean[] {
     const out = [false, false, false, false];
+    const anyVoice = !this.isMuted() || !!voiceFlags?.some(Boolean);
+    if (!anyVoice) return out;
     if (!this.isMuted() && this.localStream) {
       out[this.mySeat] = this.sampleSpeaking(this.localAnalyser, this.localBuf);
     }
     if (!this.deafened) {
       for (const p of this.peers.values()) {
+        if (voiceFlags && !voiceFlags[p.seat]) continue;
         out[p.seat] = this.sampleSpeaking(p.analyser, p.buf);
       }
     }

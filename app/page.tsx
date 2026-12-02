@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import Arena from "../game/Arena";
 import Controls, { DEFAULT_HUD, type HudSettings } from "../game/Controls";
-import { VoiceManager, type VoiceSignal } from "../game/voice";
+import { VoiceManager, type P2PGamePacket, type VoiceSignal } from "../game/voice";
 import {
   canSmashNow,
   hit,
@@ -154,6 +154,7 @@ export default function Game() {
   const [micMuted, setMicMuted] = useState(true);
   const [voiceDeafened, setVoiceDeafened] = useState(false);
   const [speakingSeats, setSpeakingSeats] = useState<boolean[]>([false, false, false, false]);
+  const [pingMs, setPingMs] = useState<number | null>(null);
   const [hud, setHud] = useState({
     rage: 0,
     rageActive: false,
@@ -168,6 +169,14 @@ export default function Game() {
 
   const session = useRef("");
   const serverOffset = useRef(0);
+  const bestRtt = useRef(9999);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsConnected = useRef(false);
+  const p2pPosAt = useRef([0, 0, 0, 0]);
+  const lastUiKey = useRef("");
+  const playedSoundSerial = useRef(-1);
+  const lastPredictedSerial = useRef(-1);
+  const predictedAt = useRef(0);
   const roomRef = useRef<Room | null>(null);
   const practiceRef = useRef<Match | null>(null);
   const matchRef = useRef<Match | null>(null);
@@ -279,22 +288,109 @@ export default function Game() {
     [],
   );
 
+  const updateClockOffset = useCallback((serverNow: number, rtt: number) => {
+    const sample = serverNow - (Date.now() - rtt * 0.5);
+    if (bestRtt.current >= 9000) {
+      bestRtt.current = rtt;
+      serverOffset.current = sample;
+      setOffsetMs(sample);
+      return;
+    }
+    if (rtt <= bestRtt.current * 1.35 + 15) {
+      bestRtt.current = Math.min(bestRtt.current * 1.03, rtt);
+      const inFlight = matchRef.current?.phase === "flight";
+      const drift = Math.abs(sample - serverOffset.current);
+      const alpha = inFlight ? (drift > 120 ? 0.35 : 0.06) : 0.25;
+      const next = serverOffset.current + (sample - serverOffset.current) * alpha;
+      serverOffset.current = next;
+      setOffsetMs((prev) => (Math.abs(prev - next) >= 12 ? next : prev));
+    }
+  }, []);
+
+  const handleP2PPacket = useCallback(
+    (pkt: P2PGamePacket) => {
+      const live = matchRef.current;
+      const r = roomRef.current;
+      if (!live || !r || pkt.seat === r.seat) return;
+      const now = Date.now() + serverOffset.current;
+
+      if (pkt.t === "pos" && live.phase === "flight") {
+        const ps = live.players[pkt.seat];
+        if (ps) {
+          ps.pos = { x: pkt.x, y: pkt.y };
+          ps.vel = { x: pkt.vx, y: pkt.vy };
+          p2pPosAt.current[pkt.seat] = Date.now();
+        }
+        return;
+      }
+
+      if (pkt.t === "dash" && live.phase === "flight") {
+        const ps = live.players[pkt.seat];
+        if (ps) ps.pos = pkt.pos;
+        if (triggerDash(live, pkt.seat, pkt.dir, now) && soundOn.current && now >= (ps?.stumbleUntil ?? 0)) {
+          sound("dash");
+        }
+        return;
+      }
+
+      if (pkt.t === "hit" && live.serial === pkt.serial) {
+        const err = hit(
+          live,
+          pkt.seat,
+          { technique: pkt.technique as Technique, aimX: pkt.aimX, pos: pkt.pos },
+          now,
+          pkt.at,
+        );
+        if (!err && live.phase === "flight" && live.flight) {
+          playedSoundSerial.current = live.serial;
+          if (soundOn.current) sound(live.flight.shot);
+        }
+      }
+    },
+    [],
+  );
+
   const syncVoice = useCallback(
     (r: Room) => {
       const vm = getVoice();
-      void vm.sync(r.players, r.seat, r.signals ?? [], async (to, kind, payloadData) => {
-        await api("signal", r.code, { to, kind, data: payloadData }).catch(() => {});
-      });
+      void vm.sync(
+        r.players,
+        r.seat,
+        r.signals ?? [],
+        async (to, kind, payloadData) => {
+          if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({ t: "op", op: "signal", payload: { to, kind, data: payloadData } }),
+            );
+            return;
+          }
+          await api("signal", r.code, { to, kind, data: payloadData }).catch(() => {});
+        },
+        handleP2PPacket,
+      );
     },
-    [api, getVoice],
+    [api, getVoice, handleP2PPacket],
   );
 
   const apply = useCallback(
     (data: Room, start: number) => {
       if (roomRef.current?.code === data.code && data.now < roomRef.current.now) return;
-      // Preserve smooth local player position during same flight serial
+      if (start > 0) {
+        const rtt = Math.max(2, Date.now() - start);
+        updateClockOffset(data.now, rtt);
+        setPingMs((prev) => (prev === null ? Math.round(rtt) : Math.round(prev * 0.7 + rtt * 0.3)));
+      }
+
       const prev = roomRef.current?.match;
+      // Do not regress local predicted shot while authoritative packet is still in transit
       if (
+        prev &&
+        data.match &&
+        data.match.serial < prev.serial &&
+        Date.now() - predictedAt.current < 450
+      ) {
+        data.match = prev;
+      } else if (
         prev &&
         data.match &&
         prev.serial === data.match.serial &&
@@ -303,25 +399,54 @@ export default function Game() {
       ) {
         data.match.players[data.seat].pos = prev.players[data.seat].pos;
         data.match.players[data.seat].vel = prev.players[data.seat].vel;
+        const nowWall = Date.now();
+        for (let i = 0; i < 4; i++) {
+          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 120) {
+            data.match.players[i].pos = prev.players[i].pos;
+            data.match.players[i].vel = prev.players[i].vel;
+          }
+        }
       }
+
       roomRef.current = data;
       matchRef.current = data.match;
-      const off = data.now - (start + Date.now()) / 2;
-      serverOffset.current = off;
-      setOffsetMs(off);
       if (data.theme) setTheme(data.theme);
       if (data.format) setFormat(data.format);
-      setRoom(data);
-      setMode("online");
       setOffline(false);
-      refreshHud(data.match, data.seat, Date.now() + off);
+      refreshHud(data.match, data.seat, Date.now() + serverOffset.current);
       sessionStorage.setItem("r21-room", data.code);
 
-      if (voiceMgr.current || data.voice?.some(Boolean) || (data.signals && data.signals.length > 0)) {
+      const mNow = data.match;
+      const uiKey =
+        data.code +
+        ":" +
+        data.seat +
+        ":" +
+        data.host +
+        ":" +
+        (data.format ?? "") +
+        ":" +
+        (data.theme ?? "") +
+        ":" +
+        data.players.join("") +
+        ":" +
+        (data.voice ?? []).join("") +
+        ":" +
+        (mNow ? `${mNow.serial}:${mNow.phase}:${mNow.score[0]}:${mNow.score[1]}:${mNow.server}` : "none");
+
+      if (lastUiKey.current !== uiKey) {
+        lastUiKey.current = uiKey;
+        setRoom(data);
+      }
+      setMode("online");
+
+      // Connect WebRTC mesh early so UDP DataChannel is active even without mic
+      const playerCount = data.players.filter(Boolean).length;
+      if (playerCount > 1 || voiceMgr.current || data.voice?.some(Boolean) || (data.signals && data.signals.length > 0)) {
         syncVoice(data);
       }
     },
-    [refreshHud, syncVoice],
+    [refreshHud, syncVoice, updateClockOffset],
   );
 
   const booted = useRef(false);
@@ -399,6 +524,15 @@ export default function Game() {
 
   const reset = useCallback(() => {
     generation.current++;
+    wsConnected.current = false;
+    try {
+      wsRef.current?.close();
+    } catch {}
+    wsRef.current = null;
+    bestRtt.current = 9999;
+    lastUiKey.current = "";
+    playedSoundSerial.current = -1;
+    lastPredictedSerial.current = -1;
     roomRef.current = null;
     practiceRef.current = null;
     matchRef.current = null;
@@ -408,6 +542,7 @@ export default function Game() {
     voiceMgr.current = null;
     setMicMuted(true);
     setVoiceDeafened(false);
+    setPingMs(null);
     speakingSeatsRef.current = [false, false, false, false];
     setSpeakingSeats([false, false, false, false]);
     setMode("lobby");
@@ -424,35 +559,113 @@ export default function Game() {
     history.replaceState(null, "", u);
   }, []);
 
-  // Online polling loop + position piggyback sync
+  // Real-time WebSocket connection + fallback HTTP polling
   useEffect(() => {
     if (mode !== "online" || !room?.code) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
+    let pingTimer: ReturnType<typeof setInterval>;
     const c = room.code;
     const g = generation.current;
 
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    try {
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close();
+          return;
+        }
+        wsConnected.current = true;
+        ws.send(JSON.stringify({ t: "auth", code: c, key: session.current }));
+        ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN && !document.hidden) {
+            ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+          }
+        }, 1800);
+      };
+
+      ws.onmessage = (ev) => {
+        if (cancelled || generation.current !== g) return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (msg.t === "pong" && typeof msg.ts === "number" && typeof msg.now === "number") {
+          const rtt = Math.max(2, Date.now() - msg.ts);
+          setPingMs((prev) => (prev === null ? Math.round(rtt) : Math.round(prev * 0.6 + rtt * 0.4)));
+          updateClockOffset(msg.now, rtt);
+          return;
+        }
+        if (msg.t === "pos" && typeof msg.seat === "number") {
+          const live = matchRef.current;
+          const r = roomRef.current;
+          if (
+            live &&
+            r &&
+            msg.seat !== r.seat &&
+            live.phase === "flight" &&
+            Date.now() - p2pPosAt.current[msg.seat] > 100
+          ) {
+            const ps = live.players[msg.seat];
+            if (ps) {
+              ps.pos = { x: Number(msg.x), y: Number(msg.y) };
+              ps.vel = { x: Number(msg.vx), y: Number(msg.vy) };
+            }
+          }
+          return;
+        }
+        if (msg.t === "err") {
+          if ([403, 404].includes(Number(msg.status) || 0)) {
+            reset();
+            setError(String(msg.error || "Mất kết nối phòng."));
+          }
+          return;
+        }
+        if (msg.t === "room") {
+          apply(msg as unknown as Room, 0);
+        }
+      };
+
+      ws.onerror = () => {
+        wsConnected.current = false;
+      };
+      ws.onclose = () => {
+        wsConnected.current = false;
+        clearInterval(pingTimer);
+      };
+    } catch {
+      wsConnected.current = false;
+    }
+
     const poll = async () => {
       const t = Date.now();
-      try {
-        const cur = roomRef.current;
-        const syncExtra =
-          cur?.match?.phase === "flight"
-            ? {
-                pos: cur.match.players[cur.seat].pos,
-                vel: cur.match.players[cur.seat].vel,
-              }
-            : {};
-        const data = await api("get", c, syncExtra);
-        if (!cancelled && generation.current === g) apply(data, t);
-      } catch (e) {
-        if (!cancelled && generation.current === g) {
-          if ([403, 404].includes((e as { status?: number }).status ?? 0)) {
-            reset();
-            setError((e as Error).message);
-            return;
+      if (!wsConnected.current) {
+        try {
+          const cur = roomRef.current;
+          const syncExtra =
+            cur?.match?.phase === "flight"
+              ? {
+                  pos: cur.match.players[cur.seat].pos,
+                  vel: cur.match.players[cur.seat].vel,
+                }
+              : {};
+          const data = await api("get", c, syncExtra);
+          if (!cancelled && generation.current === g) apply(data, t);
+        } catch (e) {
+          if (!cancelled && generation.current === g) {
+            if ([403, 404].includes((e as { status?: number }).status ?? 0)) {
+              reset();
+              setError((e as Error).message);
+              return;
+            }
+            setOffline(true);
           }
-          setOffline(true);
         }
       }
       if (!cancelled) {
@@ -460,37 +673,46 @@ export default function Game() {
         const curMatch = curRoom?.match;
         const voiceBusy = !!curRoom?.voice?.some(Boolean);
         const delay = document.hidden
-          ? 1600
-          : curMatch?.phase === "over"
-            ? 1200
-            : curMatch
-              ? 160
-              : voiceBusy
-                ? 360
-                : 800;
+          ? 2000
+          : wsConnected.current
+            ? 3500
+            : curMatch?.phase === "over"
+              ? 1200
+              : curMatch
+                ? 150
+                : voiceBusy
+                  ? 360
+                  : 800;
         timer = setTimeout(poll, delay);
       }
     };
-    timer = setTimeout(poll, 160);
+    timer = setTimeout(poll, 350);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      clearInterval(pingTimer);
+      wsConnected.current = false;
+      try {
+        wsRef.current?.close();
+      } catch {}
+      wsRef.current = null;
     };
-  }, [mode, room?.code, api, apply, reset]);
+  }, [mode, room?.code, api, apply, reset, updateClockOffset]);
 
   useEffect(() => {
     if (mode !== "online") return;
     const id = setInterval(() => {
       const mgr = voiceMgr.current;
+      const flags = roomRef.current?.voice;
       if (!mgr) return;
-      const next = mgr.getSpeakingSeats();
+      const next = mgr.getSpeakingSeats(flags);
       speakingSeatsRef.current = next;
       setSpeakingSeats((prev) =>
         prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] && prev[3] === next[3]
           ? prev
           : next,
       );
-    }, 90);
+    }, 100);
     return () => clearInterval(id);
   }, [mode]);
 
@@ -549,14 +771,16 @@ export default function Game() {
     [mode, dialog, editingHud, refreshHud],
   );
 
-  // Sound trigger on phase / serial change
+  // Sound trigger on phase / serial change (skip if predicted shot already played SFX at 0ms)
   useEffect(() => {
     if (!isMatch || !m) return;
     const id = mode + ":" + m.serial + ":" + m.phase;
     if (lastSound.current === id) return;
     lastSound.current = id;
     if (soundOn.current) {
-      if (m.phase === "flight") sound(m.flight!.shot);
+      if (m.phase === "flight" && playedSoundSerial.current !== m.serial) {
+        sound(m.flight!.shot);
+      }
       if (m.phase === "point" || m.phase === "over") sound("point");
     }
   }, [isMatch, m, m?.serial, m?.phase, mode]);
@@ -570,6 +794,39 @@ export default function Game() {
     }, 75);
     return () => clearInterval(id);
   }, [mode, room?.match, refreshHud]);
+
+  const sendRealtimeOp = useCallback(
+    (op: string, payload: Record<string, unknown>) => {
+      if (!roomRef.current) return;
+      if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ t: "op", op, payload }));
+        return;
+      }
+      void api(op, roomRef.current.code, payload).catch(() => {});
+    },
+    [api],
+  );
+
+  const handleLocalMove = useCallback(
+    (pos: Point, vel: Point) => {
+      if (mode !== "online" || !roomRef.current) return;
+      const mySeat = roomRef.current.seat;
+      voiceMgr.current?.sendGamePacket({
+        t: "pos",
+        seat: mySeat,
+        x: pos.x,
+        y: pos.y,
+        vx: vel.x,
+        vy: vel.y,
+      });
+      if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({ t: "pos", x: pos.x, y: pos.y, vx: vel.x, vy: vel.y }),
+        );
+      }
+    },
+    [mode],
+  );
 
   const playTechnique = useCallback(
     async (technique: Technique, aimXOverride?: number) => {
@@ -588,21 +845,68 @@ export default function Game() {
         return;
       }
 
-      if (!roomRef.current || hitInFlight.current) return;
+      const r = roomRef.current;
+      if (!r) return;
+      const preSerial = liveMatch.serial;
+      if (liveMatch.phase === "flight" && lastPredictedSerial.current === preSerial) return;
+
+      const clientNow = Date.now() + serverOffset.current;
+      const posSnap = { ...liveMatch.players[r.seat].pos };
+      const canPredict =
+        liveMatch.phase === "serve" ||
+        (liveMatch.phase === "flight" && liveMatch.flight && team(liveMatch.flight.sender) !== team(r.seat));
+
+      if (canPredict) {
+        const warning = hit(liveMatch, r.seat, { technique, aimX }, clientNow);
+        if (warning) {
+          notice(warning);
+          return;
+        }
+        setHint("");
+        lastPredictedSerial.current = preSerial;
+        predictedAt.current = Date.now();
+        if (liveMatch.phase === "flight" && liveMatch.flight) {
+          playedSoundSerial.current = liveMatch.serial;
+          if (soundOn.current) sound(liveMatch.flight.shot);
+          voiceMgr.current?.sendGamePacket({
+            t: "hit",
+            seat: r.seat,
+            technique,
+            aimX,
+            pos: posSnap,
+            serial: preSerial,
+            at: clientNow,
+          });
+        }
+        refreshHud(liveMatch, r.seat, clientNow);
+      }
+
+      if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            t: "op",
+            op: "hit",
+            payload: { technique, aimX, pos: posSnap, serial: preSerial, clientAt: clientNow },
+          }),
+        );
+        return;
+      }
+
+      if (hitInFlight.current) return;
       const g = generation.current;
       const t = Date.now();
       hitInFlight.current = true;
       try {
-        const data = await api("hit", roomRef.current.code, {
+        const data = await api("hit", r.code, {
           technique,
           aimX,
-          pos: liveMatch.players[roomRef.current.seat].pos,
-          serial: liveMatch.serial,
+          pos: posSnap,
+          serial: preSerial,
+          clientAt: clientNow,
         });
         if (g === generation.current) {
           apply(data, t);
           if (data.hint) notice(data.hint);
-          else setHint("");
         }
       } catch {
         if (g === generation.current) notice("Mất kết nối, đang thử lại…");
@@ -610,7 +914,7 @@ export default function Game() {
         hitInFlight.current = false;
       }
     },
-    [api, apply, isMatch, mode, notice, unlock],
+    [api, apply, isMatch, mode, notice, refreshHud, unlock],
   );
 
   const handleDash = useCallback(
@@ -625,15 +929,13 @@ export default function Game() {
         if (soundOn.current && !stumbled) sound("dash");
         if (mode === "practice") setPractice({ ...liveMatch });
         else if (roomRef.current) {
-          void api("dash", roomRef.current.code, {
-            dir,
-            pos: liveMatch.players[seat].pos,
-            serial: liveMatch.serial,
-          }).catch(() => {});
+          const posSnap = liveMatch.players[seat].pos;
+          voiceMgr.current?.sendGamePacket({ t: "dash", seat, dir, pos: posSnap });
+          sendRealtimeOp("dash", { dir, pos: posSnap, serial: liveMatch.serial });
         }
       }
     },
-    [api, isMatch, mode, seat, unlock],
+    [isMatch, mode, seat, sendRealtimeOp, unlock],
   );
 
   const handleCallout = useCallback(
@@ -643,10 +945,10 @@ export default function Game() {
       const now = Date.now() + (mode === "online" ? serverOffset.current : 0);
       liveMatch.players[seat].callout = { text, until: now + 1600 };
       if (mode === "online" && roomRef.current) {
-        void api("callout", roomRef.current.code, { text }).catch(() => {});
+        sendRealtimeOp("callout", { text });
       }
     },
-    [api, mode, seat],
+    [mode, seat, sendRealtimeOp],
   );
 
   const updateHudSettings = useCallback((next: HudSettings) => {
@@ -938,7 +1240,7 @@ export default function Game() {
         <div className="topin">
           <button
             className="brand"
-            aria-label="Rally 21, sảnh đấu"
+            aria-label="Cầu loz, sảnh đấu"
             onClick={() => {
               if (mode !== "lobby") setDialog("leave");
               else window.scrollTo({ top: 0, behavior: "smooth" });
@@ -946,7 +1248,7 @@ export default function Game() {
           >
             <img src="/court/shuttle.svg" alt="" />
             <span>
-              RALLY <em>21</em>
+              CẦU <em>LOZ</em>
             </span>
           </button>
           <nav>
@@ -986,7 +1288,7 @@ export default function Game() {
         <section className="intro">
           <div>
             <div className="eyebrow">
-              <i /> BADMINTON CLUB · 2.5D
+              <i /> CẦU LOZ CLUB · 2.5D
             </div>
             <h1>
               {mode === "practice" ? "ĐẤU TẬP" : mode === "online" ? "PHÒNG ĐẤU" : "SẢNH ĐẤU"}
@@ -1071,10 +1373,12 @@ export default function Game() {
                 seat={seat}
                 offset={mode === "online" ? offsetMs : 0}
                 active={isMatch}
+                graphics={hudSettings.graphics}
                 joyDirRef={joyDirRef}
                 speakingSeatsRef={speakingSeatsRef}
                 onHit={(t, ax) => void playTechnique(t, ax)}
                 onDash={handleDash}
+                onLocalMove={handleLocalMove}
                 onGamepadState={(connected, touchHidden) =>
                   setPadState((prev) =>
                     prev.connected === connected && prev.touchHidden === touchHidden
@@ -1171,6 +1475,7 @@ export default function Game() {
                 isOnline={mode === "online"}
                 micMuted={micMuted}
                 speaking={speakingSeats[seat] ?? false}
+                pingMs={pingMs}
                 hud={hudSettings}
                 onToggleMic={() => void toggleMic()}
                 onPttChange={(held) => void handlePtt(held)}
@@ -1521,9 +1826,9 @@ export default function Game() {
 
         <footer>
           <span className="footbrand">
-            RALLY <i>21</i>
+            CẦU <i>LOZ</i>
           </span>
-          <span>Badminton Club · 2.5D</span>
+          <span>Cầu loz · Badminton Club 2.5D</span>
           <div className="footlines">
             <i />
             <i />
@@ -1716,6 +2021,29 @@ export default function Game() {
               >
                 {hudSettings.leftHanded ? "Đã đảo" : "Mặc định"}
               </button>
+            </div>
+
+            <div className="settingrow">
+              <span>
+                <b>Đồ họa sân đấu</b>
+                <small>Siêu mượt (khuyên dùng cho điện thoại)</small>
+              </span>
+              <div className="segpills">
+                <button
+                  type="button"
+                  className={hudSettings.graphics !== "sharp" ? "on" : ""}
+                  onClick={() => updateHudSettings({ ...hudSettings, graphics: "smooth" })}
+                >
+                  Siêu mượt
+                </button>
+                <button
+                  type="button"
+                  className={hudSettings.graphics === "sharp" ? "on" : ""}
+                  onClick={() => updateHudSettings({ ...hudSettings, graphics: "sharp" })}
+                >
+                  Sắc nét
+                </button>
+              </div>
             </div>
 
             <label className="slidersetting">

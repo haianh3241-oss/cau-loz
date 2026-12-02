@@ -1,4 +1,19 @@
 let ctx: AudioContext | undefined;
+let whiteNoiseBuf: AudioBuffer | undefined;
+
+function ensureNoiseBuffer(c: AudioContext): AudioBuffer {
+  if (whiteNoiseBuf && whiteNoiseBuf.sampleRate === c.sampleRate) {
+    return whiteNoiseBuf;
+  }
+  const len = Math.ceil(c.sampleRate * 0.25);
+  const buf = c.createBuffer(1, len, c.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  whiteNoiseBuf = buf;
+  return buf;
+}
 
 export function unlockAudio() {
   try {
@@ -6,8 +21,11 @@ export function unlockAudio() {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Audio) return;
-    ctx ||= new Audio();
+    if (!ctx) {
+      ctx = new Audio({ latencyHint: "interactive" });
+    }
     if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+    ensureNoiseBuffer(ctx);
   } catch {}
 }
 
@@ -38,23 +56,20 @@ function tone(
 function noiseBurst(len: number, freq: number, q: number, volume: number, offset = 0) {
   if (!ctx || ctx.state !== "running") return;
   const t = ctx.currentTime + offset;
-  const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * len), ctx.sampleRate);
-  const a = buffer.getChannelData(0);
-  for (let i = 0; i < a.length; i++) {
-    a[i] = (Math.random() * 2 - 1) * (1 - i / a.length) ** 2.6;
-  }
   const src = ctx.createBufferSource();
   const filter = ctx.createBiquadFilter();
   const gain = ctx.createGain();
-  src.buffer = buffer;
+  src.buffer = ensureNoiseBuffer(ctx);
   filter.type = "bandpass";
   filter.frequency.value = freq;
   filter.Q.value = q;
-  gain.gain.value = volume;
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + len);
   src.connect(filter);
   filter.connect(gain);
   gain.connect(ctx.destination);
   src.start(t);
+  src.stop(t + len + 0.01);
 }
 
 export function sound(kind: string) {
@@ -81,14 +96,12 @@ export function sound(kind: string) {
     return;
   }
   if (kind === "stumble") {
-    // Thud + racket clatter
     noiseBurst(0.14, 480, 0.7, 0.52);
     tone(190, 62, 0.16, 0.22, "triangle", 0);
     tone(820, 520, 0.07, 0.06, "triangle", 0.26);
     return;
   }
   if (kind === "crowdLaugh") {
-    // Playful multi-voice "Ha-ha-ha-ha!" crowd laughter
     const bursts = [
       [0.08, 390, 320],
       [0.2, 440, 360],
@@ -97,7 +110,7 @@ export function sound(kind: string) {
       [0.57, 350, 260],
     ];
     for (const [off, f1, f2] of bursts) {
-      noiseBurst(0.11, 1350, 2.2, 0.22, off);
+      noiseBurst(0.11, 1350, 2.2, 0.2, off);
       tone(f1, f2, 0.1, 0.08, "triangle", off);
       tone(f1 * 1.26, f2 * 1.2, 0.1, 0.06, "sine", off + 0.02);
     }

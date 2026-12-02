@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   NET_HEIGHT,
   OVERHEAD_MIN_Z,
+  advanceRoomMatch,
   canSmashNow,
   featherEase,
   flightPosition,
@@ -213,4 +214,24 @@ test("1v1 Singles uses inner sidelines, deep singles service box and switches se
   assert.deepEqual(m.score, [0, 1]);
   assert.equal(m.call, "Cầu ngoài sân");
   assert.equal(m.server, 2);
+});
+
+test("Lag compensation evaluates clientAt press time and advanceRoomMatch uses real elapsed dt", () => {
+  const m = serveTo({ x: 0.25, y: 0.25 }, 0.34, 0);
+  const seat = m.flight.receiver;
+  const end = m.flight.start + m.flight.duration;
+  const clientAt = end - 40;
+  const pAtClient = flightPosition(m.flight, clientAt);
+  m.players[seat].pos = { x: pAtClient.x, y: pAtClient.y };
+
+  // Server receives hit 150ms later (past end + 135 would normally say "Cầu đã chạm sân")
+  const serverNow = end + 150;
+  assert.equal(hit(m, seat, { technique: "clear", aimX: 0 }, serverNow, clientAt), null);
+  assert.equal(m.phase, "flight");
+  assert.equal(m.flight.sender, seat);
+
+  // advanceRoomMatch tracks wall time between ticks
+  const prevStep = m.lastStepAt ?? serverNow;
+  assert.equal(advanceRoomMatch(m, prevStep + 80, [false, false, false, false]), false);
+  assert.equal(m.lastStepAt, prevStep + 80);
 });

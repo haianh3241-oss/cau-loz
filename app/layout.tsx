@@ -2,8 +2,8 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Rally 21 · Sảnh đấu cầu lông",
-  description: "Cầu lông 1v1 & 2v2 trên sân dọc 2.5D. Tạo phòng, thoại mic và tranh tài đến 21 điểm.",
+  title: "Cầu loz · Sảnh đấu cầu lông 2.5D",
+  description: "Cầu lông 1v1 & 2v2 siêu mượt 60FPS. Đấu tập, tạo phòng P2P độ trễ thấp và thoại mic.",
   icons: { icon: "/court/shuttle.svg" },
 };
 

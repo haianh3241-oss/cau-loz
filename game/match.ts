@@ -89,6 +89,7 @@ export type Match = {
   lastQuality?: { seat: number; label: string; until: number };
   lastEvent?: MatchEvent;
   netRippleUntil?: number;
+  lastStepAt?: number;
 };
 
 export const NET_HEIGHT = 0.092;
@@ -174,6 +175,7 @@ export function newMatch(
     queued: [null, null, null, null],
     pointTo: -1,
     call: "",
+    lastStepAt: now,
   };
   m.players = formationPositions(m).map((p) => makePlayer(p, 0, 100));
   return m;
@@ -899,7 +901,13 @@ export function launchShot(
   };
 }
 
-export function hit(m: Match, seat: number, input: ActionInput, now: number): string | null {
+export function hit(
+  m: Match,
+  seat: number,
+  input: ActionInput,
+  now: number,
+  clientAt?: number,
+): string | null {
   const player = m.players[seat];
   if (input.pos) {
     player.pos = clampHalfCourt(input.pos, seat);
@@ -921,9 +929,16 @@ export function hit(m: Match, seat: number, input: ActionInput, now: number): st
   if (m.phase !== "flight" || !f) return "Chờ lượt giao cầu tiếp theo.";
   if (team(f.sender) === team(seat)) return "Chờ đối thủ trả cầu.";
   if (f.shot === "serve" && f.receiver !== seat) return "Đồng đội nhận giao cầu.";
-  if (now > f.start + f.duration + 135) return "Cầu đã chạm sân.";
 
-  const info = reachInfo(m, seat, now);
+  // Lag compensation: evaluate shuttle contact at client's press timestamp within safe ±220ms window
+  const evalNow =
+    typeof clientAt === "number" && Number.isFinite(clientAt)
+      ? clamp(clientAt, Math.max(f.start, now - 220), now + 45)
+      : now;
+
+  if (evalNow > f.start + f.duration + 135) return "Cầu đã chạm sân.";
+
+  const info = reachInfo(m, seat, evalNow);
   if (info.reachable) {
     // Rare ~12% rim-whiff only when exhausted & lunging at extreme edge late
     if (!player.rageActive && player.stamina <= 0.5 && info.quality === "late" && info.dist > 0.14 && Math.random() < 0.12) {
@@ -933,12 +948,12 @@ export function hit(m: Match, seat: number, input: ActionInput, now: number): st
       m.lastQuality = { seat, label: "HỤT VỢT!", until: now + 700 };
       return "Hụt rìa vợt!";
     }
-    launchShot(m, seat, input, now);
+    launchShot(m, seat, input, evalNow);
     return null;
   }
 
   // If shuttle is already crossing/past on our side and player swings out of reach -> real Whiff!
-  const p = flightPosition(f, now);
+  const p = flightPosition(f, evalNow);
   if (p.t >= 0.48 && info.dist > 0.185) {
     player.swingAt = now;
     player.swingType = "miss";
@@ -1084,6 +1099,7 @@ export function step(
   bots: boolean[],
   dtMs = 32,
 ): boolean {
+  m.lastStepAt = now;
   if (m.phase === "over") return false;
   if (m.phase === "point") {
     if (now < m.next) return false;
@@ -1167,4 +1183,12 @@ export function step(
           : "Cầu chạm sân";
   scorePoint(m, foul ? 1 - side : side, now, reason);
   return true;
+}
+
+/**
+ * Steps a server-side authoritative match using exact elapsed wall time since last tick.
+ */
+export function advanceRoomMatch(m: Match, now: number, bots: boolean[]): boolean {
+  const dtMs = clamp(now - (m.lastStepAt ?? now), 16, 220);
+  return step(m, now, bots, dtMs);
 }

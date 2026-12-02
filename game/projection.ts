@@ -29,15 +29,15 @@ const Z_TO_M = 1.55 / 0.092;
 export function createCamera(
   w: number,
   h: number,
-  parallaxX = 0,
   shakeX = 0,
   shakeY = 0,
-  focusX = 0.5,
 ): Camera25D {
   const pitch = (22.5 * Math.PI) / 180;
   const cosPitch = Math.cos(pitch);
   const sinPitch = Math.sin(pitch);
-  const camX = (focusX - 0.5) * 0.85;
+  // Lock static world camera center so cached Offscreen background stays pixel-aligned at 60FPS
+  const camX = 0;
+  const parallaxX = 0;
   const camY = -5.85;
   const camZ = 4.68;
   const focal = Math.min(w * 1.14, h * 0.72);

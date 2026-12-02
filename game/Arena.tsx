@@ -19,10 +19,12 @@ type Props = {
   seat: number;
   offset: number;
   active: boolean;
+  graphics?: "smooth" | "sharp";
   joyDirRef: React.RefObject<Point>;
   speakingSeatsRef?: React.RefObject<boolean[]>;
   onHit: (t: Technique, aimX: number) => void;
   onDash: (dir: Point) => void;
+  onLocalMove?: (pos: Point, vel: Point) => void;
   onGamepadState: (connected: boolean, touchHidden: boolean) => void;
   onUnlock: () => void;
   onConfirm?: () => void;
@@ -46,7 +48,9 @@ export default function Arena(props: Props) {
 
   useEffect(() => {
     const el = canvas.current!;
-    const g = el.getContext("2d", { alpha: false })!;
+    const g =
+      el.getContext("2d", { alpha: false, desynchronized: true } as CanvasRenderingContext2DSettings) ??
+      el.getContext("2d", { alpha: false })!;
     let w = 1;
     let h = 1;
     let dpr = 1;
@@ -56,13 +60,15 @@ export default function Arena(props: Props) {
       const r = el.getBoundingClientRect();
       w = Math.max(1, r.width);
       h = Math.max(1, r.height);
-      dpr = Math.min(2.2, window.devicePixelRatio || 1);
+      const maxDpr = live.current.graphics === "sharp" ? 2.2 : 1.5;
+      dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
       el.width = Math.round(w * dpr);
       el.height = Math.round(h * dpr);
     };
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     resize();
+    let lastGfx = live.current.graphics;
 
     const getKeyboardMove = (): Point => {
       const k = keysHeld.current;
@@ -78,6 +84,14 @@ export default function Arena(props: Props) {
 
     let lastFrameMs = performance.now();
     let padReportAt = 0;
+    let lastMoveSentAt = 0;
+    const smoothPositions: Point[] = [
+      { x: 0.3, y: 0.73 },
+      { x: 0.72, y: 0.83 },
+      { x: 0.28, y: 0.22 },
+      { x: 0.71, y: 0.33 },
+    ];
+    let smoothInit = false;
 
     const draw = (ms: number) => {
       id = requestAnimationFrame(draw);
@@ -86,6 +100,10 @@ export default function Arena(props: Props) {
       if (document.hidden) return;
 
       const p = live.current;
+      if (p.graphics !== lastGfx) {
+        lastGfx = p.graphics;
+        resize();
+      }
       const now = Date.now() + p.offset;
       const pad = padReader.current.poll(now);
 
@@ -116,6 +134,13 @@ export default function Arena(props: Props) {
 
         if (m.phase === "flight" || m.phase === "serve") {
           movePlayerLocal(m, p.seat, m.phase === "flight" ? moveVec : { x: 0, y: 0 }, dtMs, now, true);
+          if (m.phase === "flight" && p.onLocalMove && ms - lastMoveSentAt >= 48) {
+            const me = m.players[p.seat];
+            if (me) {
+              lastMoveSentAt = ms;
+              p.onLocalMove(me.pos, me.vel);
+            }
+          }
         }
 
         if (pad.dashPressed) {
@@ -146,8 +171,30 @@ export default function Arena(props: Props) {
             padReader.current.rumble(0.7, 0.2, 180);
           }
         }
+
+        // Smooth 60FPS interpolation + short velocity lead for remote players
+        const blend = 1 - Math.exp(-16 * (dtMs / 1000));
+        for (let i = 0; i < 4; i++) {
+          const ps = m.players[i];
+          if (!ps) continue;
+          if (!smoothInit || i === p.seat || m.phase !== "flight") {
+            smoothPositions[i] = { x: ps.pos.x, y: ps.pos.y };
+          } else {
+            const tx = ps.pos.x + ps.vel.x * 0.018;
+            const ty = ps.pos.y + ps.vel.y * 0.018;
+            const cur = smoothPositions[i];
+            if (Math.hypot(tx - cur.x, ty - cur.y) > 0.25) {
+              smoothPositions[i] = { x: ps.pos.x, y: ps.pos.y };
+            } else {
+              cur.x += (tx - cur.x) * blend;
+              cur.y += (ty - cur.y) * blend;
+            }
+          }
+        }
+        smoothInit = true;
       } else {
         lastEventId.current = 0;
+        smoothInit = false;
       }
 
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -162,6 +209,8 @@ export default function Arena(props: Props) {
         m?.theme ?? p.theme,
         m?.format ?? p.format,
         p.speakingSeatsRef?.current,
+        dpr,
+        m ? smoothPositions : undefined,
       );
     };
 

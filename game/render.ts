@@ -53,9 +53,44 @@ function oval(g: G, x: number, y: number, rx: number, ry: number, c: string) {
   g.fill();
 }
 
+const PATH_CACHE = new Map<string, Path2D>();
+
+function getPath(path: string): Path2D {
+  let p = PATH_CACHE.get(path);
+  if (!p) {
+    p = new Path2D(path);
+    PATH_CACHE.set(path, p);
+  }
+  return p;
+}
+
 function shape(g: G, path: string, c: string | CanvasGradient) {
   g.fillStyle = c;
-  g.fill(new Path2D(path));
+  g.fill(getPath(path));
+}
+
+let racketHeadPath: Path2D | null = null;
+let racketStringsPath: Path2D | null = null;
+
+function getRacketPaths(): { head: Path2D; strings: Path2D } {
+  if (!racketHeadPath || !racketStringsPath) {
+    const head = new Path2D();
+    head.ellipse(0, -24, 6.4, 9.5, 0, 0, Math.PI * 2);
+    const strings = new Path2D();
+    for (const x of [-4.2, -1.6, 1.6, 4.2]) {
+      const dy = Math.sqrt(Math.max(0, 1 - (x / 6.4) ** 2)) * 9.2;
+      strings.moveTo(x, -24 - dy);
+      strings.lineTo(x, -24 + dy);
+    }
+    for (const y of [-30, -27, -24, -21, -18]) {
+      const dx = Math.sqrt(Math.max(0, 1 - ((y + 24) / 9.5) ** 2)) * 6.2;
+      strings.moveTo(-dx, y);
+      strings.lineTo(dx, y);
+    }
+    racketHeadPath = head;
+    racketStringsPath = strings;
+  }
+  return { head: racketHeadPath, strings: racketStringsPath };
 }
 
 function pLine(g: G, a: Point, b: Point, cam: Camera25D, color: string, width: number, z = 0) {
@@ -105,13 +140,33 @@ function drawVietnamFlag(g: G, x: number, y: number, w: number, h: number, clock
   g.restore();
 }
 
-// LAYER 0: Far backdrop (Garden sky/trees, Indoor Club Hall, OR Sunset Rooftop Apartment Skyline + Vietnam Flags)
-function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: number) {
-  const { w, h, parallaxX } = cam;
+const ROOFTOP_BUILDINGS: [number, number, number, string, boolean][] = [
+  [-10, 62, 56, "#4d394c", true],
+  [48, 76, 44, "#5c4252", false],
+  [118, 66, 62, "#463447", true],
+  [182, 54, 38, "#664855", false],
+  [234, 72, 58, "#4c384b", true],
+  [302, 68, 48, "#5d4252", false],
+  [352, 82, 66, "#473548", true],
+];
+
+function drawRooftopFlags(g: G, cam: Camera25D, clock: number) {
+  const horizonY = Math.max(40, project({ x: 0.5, y: -0.35, z: 0 }, cam).y);
+  const baseH = Math.max(48, horizonY);
+  for (let idx = 0; idx < ROOFTOP_BUILDINGS.length; idx++) {
+    const [bx, bw, bh, , hasFlag] = ROOFTOP_BUILDINGS[idx];
+    if (hasFlag) {
+      drawVietnamFlag(g, bx + bw * 0.36, baseH - bh - 14, 15, 10, clock, idx * 1.3);
+    }
+  }
+}
+
+// LAYER 0 STATIC (cached once per size/theme): Sky, skyline/trees/hall & base floor
+function drawLayer0Static(g: G, cam: Camera25D, theme: CourtTheme) {
+  const { w, h } = cam;
   const horizonY = Math.max(40, project({ x: 0.5, y: -0.35, z: 0 }, cam).y);
 
   if (theme === "rooftop") {
-    // Warm golden-purple sunset sky
     const sky = g.createLinearGradient(0, 0, 0, Math.max(horizonY + 20, h * 0.45));
     sky.addColorStop(0, "#3b2c4e");
     sky.addColorStop(0.38, "#934b5c");
@@ -120,8 +175,7 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
     g.fillStyle = sky;
     g.fillRect(0, 0, w, h);
 
-    // Setting Sun
-    const sunX = w * 0.72 + parallaxX * 0.15;
+    const sunX = w * 0.72;
     const sunY = Math.max(36, horizonY - 42);
     const sunGlow = g.createRadialGradient(sunX, sunY, 6, sunX, sunY, 72);
     sunGlow.addColorStop(0, "#fff4b8");
@@ -131,26 +185,13 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
     g.fillRect(sunX - 75, sunY - 75, 150, 150);
     oval(g, sunX, sunY, 17, 17, "#ffe9a6");
 
-    // Distant old collective apartment blocks (Khu tập thể) + Vietnam Flags on surrounding buildings ONLY
-    g.save();
-    g.translate(parallaxX * 0.22, 0);
     const baseH = Math.max(48, horizonY);
-    const buildings: [number, number, number, string, boolean][] = [
-      [-10, 62, 56, "#4d394c", true],
-      [48, 76, 44, "#5c4252", false],
-      [118, 66, 62, "#463447", true],
-      [182, 54, 38, "#664855", false],
-      [234, 72, 58, "#4c384b", true],
-      [302, 68, 48, "#5d4252", false],
-      [352, 82, 66, "#473548", true],
-    ];
-    for (let idx = 0; idx < buildings.length; idx++) {
-      const [bx, bw, bh, col, hasFlag] = buildings[idx];
+    for (let idx = 0; idx < ROOFTOP_BUILDINGS.length; idx++) {
+      const [bx, bw, bh, col] = ROOFTOP_BUILDINGS[idx];
       const by = baseH - bh;
       g.fillStyle = col;
       g.fillRect(bx, by, bw, bh + 18);
 
-      // Rooftop stainless water tank silhouette
       if (idx % 2 === 0) {
         g.fillStyle = "#9b8c98";
         g.fillRect(bx + bw * 0.65, by - 9, 10, 9);
@@ -158,7 +199,6 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
         line(g, [bx + bw * 0.25 - 4, by - 9, bx + bw * 0.25 + 4, by - 9], "#39293b", 1.1);
       }
 
-      // Warm lit apartment windows
       for (let wy = by + 8; wy < baseH - 6; wy += 12) {
         for (let wx = bx + 8; wx < bx + bw - 10; wx += 13) {
           const lit = (wx * 7 + wy * 3 + idx) % 5 !== 0;
@@ -166,23 +206,15 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
           g.fillRect(wx, wy, 6, 7);
         }
       }
-
-      // Vietnam National Flag strictly on surrounding distant buildings
-      if (hasFlag) {
-        drawVietnamFlag(g, bx + bw * 0.36, by - 14, 15, 10, clock, idx * 1.3);
-      }
     }
 
-    // Power lines stretching across distant skyline
     g.strokeStyle = "#3a293a66";
     g.lineWidth = 0.8;
     g.beginPath();
     g.moveTo(-20, baseH - 28);
     g.quadraticCurveTo(w * 0.5, baseH - 18, w + 20, baseH - 32);
     g.stroke();
-    g.restore();
 
-    // Lower canvas concrete rooftop base behind court surround
     const roofBase = g.createLinearGradient(0, baseH, 0, h);
     roofBase.addColorStop(0, "#4c4249");
     roofBase.addColorStop(1, "#332c33");
@@ -207,8 +239,6 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
       g.fillStyle = sky;
       g.fillRect(0, 0, w, horizonY);
 
-      g.save();
-      g.translate(parallaxX * 0.25, 0);
       g.fillStyle = "#568a69";
       g.beginPath();
       g.moveTo(-20, horizonY);
@@ -237,11 +267,8 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
       g.fillRect(-20, horizonY - 8, w + 40, 12);
       g.fillStyle = "#c9a679";
       g.fillRect(-20, horizonY + 2, w + 40, 3);
-      g.restore();
     }
 
-    g.save();
-    g.translate(parallaxX * 0.35, 0);
     const drawPath = (pts: [number, number, number, number, number, number]) => {
       for (const [sw, col] of [
         [24, "#3c654f"],
@@ -271,7 +298,6 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
       g.lineTo(gx + 2, gy - 4);
       g.stroke();
     }
-    g.restore();
   } else {
     const hall = g.createLinearGradient(0, 0, 0, h);
     hall.addColorStop(0, "#121917");
@@ -324,7 +350,6 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
       }
     }
 
-    g.save();
     g.strokeStyle = "#ffffff08";
     g.lineWidth = 1;
     for (let i = -4; i <= 4; i++) {
@@ -348,7 +373,6 @@ function drawLayer0Backdrop(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
     spot.addColorStop(1, "#0b110f00");
     g.fillStyle = spot;
     g.fillRect(0, 0, w, h);
-    g.restore();
   }
 }
 
@@ -576,14 +600,36 @@ function drawUmpireChair(g: G, x: number, y: number, s: number) {
   g.restore();
 }
 
-function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: boolean) {
-  // 1. LEFT WING: Full evening neighborhood street below the rooftop parapet
+const ROOFTOP_MOTORBIKES = [
+  [-0.68, 0.14, 1, "#d95b5b"],
+  [-1.08, 0.18, -1, "#5ca4a9"],
+  [-0.72, 0.11, 1, "#e6b85c"],
+] as const;
+
+const ROOFTOP_KIDS: {
+  x: number;
+  y: number;
+  z: number;
+  pose: "sit" | "prone" | "squat" | "stand" | "hugcat";
+  shirt: string;
+  hair: string;
+}[] = [
+  { x: 1.26, y: 0.04, z: 0.12, pose: "sit", shirt: "#f4b962", hair: "#2b2228" },
+  { x: 1.22, y: 0.25, z: 0, pose: "hugcat", shirt: "#93d474", hair: "#362b2c" },
+  { x: 1.21, y: 0.62, z: 0, pose: "prone", shirt: "#8ecae6", hair: "#2b242a" },
+  { x: -0.19, y: 0.14, z: 0, pose: "stand", shirt: "#f1959b", hair: "#3d2d29" },
+  { x: -0.19, y: 0.68, z: 0, pose: "sit", shirt: "#ffd166", hair: "#262026" },
+  { x: 1.22, y: 0.86, z: 0, pose: "squat", shirt: "#e98a7a", hair: "#332828" },
+  { x: 0.24, y: -0.14, z: 0, pose: "stand", shirt: "#b8e986", hair: "#2a2125" },
+];
+
+function drawRooftopSurroundStatic(g: G, cam: Camera25D) {
+  // 1. LEFT WING: Evening neighborhood street below the rooftop parapet
   const streetQuad = courtQuad(-3.2, -0.25, -0.22, 1.44, cam, -0.24);
   poly(g, streetQuad);
   g.fillStyle = "#292c37";
   g.fill();
 
-  // Opposite sidewalk & shopfront tin awnings far left
   poly(g, courtQuad(-3.2, -0.25, -1.35, 1.44, cam, -0.24));
   g.fillStyle = "#423b45";
   g.fill();
@@ -593,7 +639,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     g.fill();
   }
 
-  // Right-side sidewalk under our building + street trees & warm streetlamps
   poly(g, courtQuad(-0.46, -0.2, -0.22, 1.44, cam, -0.24));
   g.fillStyle = "#4b464f";
   g.fill();
@@ -601,39 +646,15 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   pLine(g, { x: -0.88, y: -0.15 }, { x: -0.88, y: 1.4 }, cam, "#e8d6a870", 1.5, -0.24);
   pLine(g, { x: -1.35, y: -0.2 }, { x: -1.35, y: 1.42 }, cam, "#8e847b", 1.2, -0.24);
 
-  // Moving tiny motorbikes with headlights/taillights down the evening street!
-  for (const [laneX, speed, dir, col] of [
-    [-0.68, 0.14, 1, "#d95b5b"],
-    [-1.08, 0.18, -1, "#5ca4a9"],
-    [-0.72, 0.11, 1, "#e6b85c"],
-  ] as const) {
-    const rawY = ((clock * speed + (laneX * -3)) % 1.45) - 0.15;
-    const my = dir === 1 ? rawY : 1.25 - rawY;
-    const mp = project({ x: laneX, y: my, z: -0.24 }, cam);
-    g.save();
-    g.translate(mp.x, mp.y);
-    g.scale(mp.scale, mp.scale);
-    oval(g, 0, dir * 10, 9, 14, "#ffda8033");
-    g.fillStyle = col;
-    g.beginPath();
-    g.roundRect(-3.5, -7, 7, 14, 2.5);
-    g.fill();
-    oval(g, 0, -2, 3, 3, "#2a2328");
-    oval(g, 0, dir * 7, 2.2, 1.8, dir === 1 ? "#fff2b3" : "#ff5a5f");
-    g.restore();
-  }
-
   for (const sy of [0.08, 0.48, 0.88, 1.2]) {
     const lp = project({ x: -0.37, y: sy, z: -0.24 }, cam);
     oval(g, lp.x, lp.y, 20 * lp.scale, 11 * lp.scale, "#ffd17a38");
     oval(g, lp.x, lp.y, 3.5 * lp.scale, 2.2 * lp.scale, "#ffe8a6");
-    // Street tree beside sidewalk
     const tp = project({ x: -0.43, y: sy + 0.18, z: -0.2 }, cam);
     oval(g, tp.x, tp.y, 13 * tp.scale, 9 * tp.scale, "#3b6b4d");
     oval(g, tp.x - 3 * tp.scale, tp.y - 2 * tp.scale, 8 * tp.scale, 6 * tp.scale, "#53875b");
   }
 
-  // Exterior wall face below parapet + corrugated tin awnings & AC condenser boxes
   const paraWall = [
     project({ x: -0.24, y: -0.1, z: 0.025 }, cam),
     project({ x: -0.24, y: 1.44, z: 0.025 }, cam),
@@ -654,12 +675,11 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     g.restore();
   }
 
-  // Left low brick rooftop parapet top
   poly(g, courtQuad(-0.24, -0.1, -0.2, 1.44, cam, 0.025));
   g.fillStyle = "#a36c5b";
   g.fill();
 
-  // 2. MAIN EXPANDED ROOFTOP TERRACE FLOOR (extends cleanly right & bottom to screen edges!)
+  // 2. MAIN EXPANDED ROOFTOP TERRACE FLOOR
   const terrace = courtQuad(-0.22, -0.1, 2.8, 1.44, cam);
   poly(g, terrace);
   const topMid = project({ x: 0.5, y: -0.1 }, cam);
@@ -671,7 +691,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillStyle = conc;
   g.fill();
 
-  // Right-side terracotta tile courtyard zone (x > 1.15) & Foreground apron tiles (y > 1.04)
   poly(g, courtQuad(1.16, -0.06, 2.15, 1.44, cam));
   g.fillStyle = "#8a5a5355";
   g.fill();
@@ -679,7 +698,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillStyle = "#7a534f44";
   g.fill();
 
-  // Perspective tile lines across front & right terrace + drainage groove
   for (let gx = 1.2; gx <= 2.1; gx += 0.22) {
     pLine(g, { x: gx, y: -0.06 }, { x: gx, y: 1.44 }, cam, "#47373a55", 1);
   }
@@ -688,12 +706,11 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   }
   pLine(g, { x: -0.2, y: 1.12 }, { x: 2.1, y: 1.12 }, cam, "#3b2f33", 2);
 
-  // Far-right perimeter brick parapet wall (for wide screens)
   poly(g, courtQuad(2.08, -0.1, 2.14, 1.44, cam, 0.025));
   g.fillStyle = "#9b6757";
   g.fill();
 
-  // 3. RIGHT WING PROPS: Vegetable boxes, Bamboo trellis, Water tank, A-frame drying rack, Tea table + stools, Birdcage
+  // 3. RIGHT WING STATIC PROPS
   for (const [bx, by] of [
     [1.26, 0.16],
     [1.33, 0.28],
@@ -720,7 +737,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     g.restore();
   }
 
-  // Bamboo climbing trellis on right garden
   const trA = project({ x: 1.72, y: 0.48, z: 0 }, cam);
   const trB = project({ x: 1.88, y: 0.56, z: 0 }, cam);
   const trAT = project({ x: 1.72, y: 0.48, z: 0.13 }, cam);
@@ -732,7 +748,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     oval(g, mx, my + 4, 6 * trA.scale, 5 * trA.scale, "#4b8b4f");
   }
 
-  // A-frame auxiliary clothes rack on far right
   const rackP = project({ x: 1.78, y: 0.85, z: 0 }, cam);
   g.save();
   g.translate(rackP.x, rackP.y);
@@ -744,16 +759,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillRect(3, -25, 7, 10);
   g.restore();
 
-  // Distant cats roaming around vegetable boxes
-  for (let c = 0; c < 3; c++) {
-    const roamX = 1.32 + Math.sin(clock * 0.45 + c * 2.1) * 0.14;
-    const roamY = 0.08 + c * 0.26 + Math.cos(clock * 0.35 + c) * 0.05;
-    const cp = project({ x: roamX, y: roamY, z: 0 }, cam);
-    const dir = Math.cos(clock * 0.45 + c * 2.1) >= 0 ? 1 : -1;
-    drawCat(g, cp.x, cp.y, cp.scale * 0.85, clock + c, "walk", dir, c === 1 ? "#f2ece4" : "#d99d6a");
-  }
-
-  // Brick Tum Nước + Large Horizontal Stainless Water Tank + Hanging Birdcage
   const tumBot = courtQuad(1.18, -0.06, 1.52, 0.11, cam, 0);
   const tumTop = courtQuad(1.18, -0.06, 1.52, 0.11, cam, 0.12);
   poly(g, [tumTop[3], tumTop[2], tumBot[2], tumBot[3]]);
@@ -778,7 +783,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillRect(-8, -17, 5, 15);
   g.restore();
 
-  // Horizontal inox water tank on steel frame beside Tum Nước
   const hTank = project({ x: 1.72, y: 0.04, z: 0 }, cam);
   g.save();
   g.translate(hTank.x, hTank.y);
@@ -792,8 +796,7 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillRect(-12, -26, 22, 3);
   g.restore();
 
-  // 4. FRONT FOREGROUND DETAILS (y > 1.05): Kicked-off Sandals, Shuttle Tube, Iced Tea Stool, Flower Pots
-  // Pairs of kicked-off honeycomb sandals / flip-flops near back baseline
+  // 4. FRONT FOREGROUND DETAILS (y > 1.05)
   for (const [sx, sy, col] of [
     [0.14, 1.09, "#d9d4be"],
     [0.86, 1.08, "#72a6b8"],
@@ -809,7 +812,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     g.restore();
   }
 
-  // Open shuttlecock tube + stray feathered shuttles
   const tubeP = project({ x: -0.07, y: 1.12, z: 0 }, cam);
   g.save();
   g.translate(tubeP.x, tubeP.y);
@@ -830,7 +832,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     oval(g, fp.x, fp.y, 3 * fp.scale, 2 * fp.scale, "#fdfae4");
   }
 
-  // Plastic iced-tea stool & pitcher (trà đá vỉa hè) at front-right
   const teaP = project({ x: 1.16, y: 1.14, z: 0 }, cam);
   g.save();
   g.translate(teaP.x, teaP.y);
@@ -840,7 +841,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.beginPath();
   g.roundRect(-7, -8, 14, 10, 2);
   g.fill();
-  // Iced tea jug
   g.fillStyle = "#f2b84b";
   g.beginPath();
   g.roundRect(-3.5, -16, 7, 8, 2);
@@ -849,7 +849,6 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
   g.fillRect(4.5, -12, 3, 4);
   g.restore();
 
-  // Terracotta bougainvillea flower pots along front corners
   for (const [px, py, petal] of [
     [-0.16, 1.17, "#ea6f96"],
     [1.36, 1.17, "#f08a6c"],
@@ -872,26 +871,44 @@ function drawRooftopSurround(g: G, cam: Camera25D, clock: number, laughing: bool
     oval(g, 0, -17, 2.5, 2.1, petal);
     g.restore();
   }
-
-  // 7 Rooftop Neighborhood Kids watching in various poses
-  const kids: { x: number; y: number; z: number; pose: "sit" | "prone" | "squat" | "stand" | "hugcat"; shirt: string; hair: string }[] = [
-    { x: 1.26, y: 0.04, z: 0.12, pose: "sit", shirt: "#f4b962", hair: "#2b2228" },
-    { x: 1.22, y: 0.25, z: 0, pose: "hugcat", shirt: "#93d474", hair: "#362b2c" },
-    { x: 1.21, y: 0.62, z: 0, pose: "prone", shirt: "#8ecae6", hair: "#2b242a" },
-    { x: -0.19, y: 0.14, z: 0, pose: "stand", shirt: "#f1959b", hair: "#3d2d29" },
-    { x: -0.19, y: 0.68, z: 0, pose: "sit", shirt: "#ffd166", hair: "#262026" },
-    { x: 1.22, y: 0.86, z: 0, pose: "squat", shirt: "#e98a7a", hair: "#332828" },
-    { x: 0.24, y: -0.14, z: 0, pose: "stand", shirt: "#b8e986", hair: "#2a2125" },
-  ];
-  kids.forEach((k, idx) => {
-    const kp = project({ x: k.x, y: k.y, z: k.z }, cam);
-    drawChild(g, kp.x, kp.y, kp.scale * 0.95, k.pose, k.shirt, k.hair, clock, laughing, idx);
-  });
 }
 
-function drawLayer1Surround(g: G, cam: Camera25D, theme: CourtTheme, clock: number, laughing: boolean) {
+function drawRooftopDynamic(g: G, cam: Camera25D, clock: number, laughing: boolean) {
+  for (const [laneX, speed, dir, col] of ROOFTOP_MOTORBIKES) {
+    const rawY = ((clock * speed + laneX * -3) % 1.45) - 0.15;
+    const my = dir === 1 ? rawY : 1.25 - rawY;
+    const mp = project({ x: laneX, y: my, z: -0.24 }, cam);
+    g.save();
+    g.translate(mp.x, mp.y);
+    g.scale(mp.scale, mp.scale);
+    oval(g, 0, dir * 10, 9, 14, "#ffda8033");
+    g.fillStyle = col;
+    g.beginPath();
+    g.roundRect(-3.5, -7, 7, 14, 2.5);
+    g.fill();
+    oval(g, 0, -2, 3, 3, "#2a2328");
+    oval(g, 0, dir * 7, 2.2, 1.8, dir === 1 ? "#fff2b3" : "#ff5a5f");
+    g.restore();
+  }
+
+  for (let c = 0; c < 3; c++) {
+    const roamX = 1.32 + Math.sin(clock * 0.45 + c * 2.1) * 0.14;
+    const roamY = 0.08 + c * 0.26 + Math.cos(clock * 0.35 + c) * 0.05;
+    const cp = project({ x: roamX, y: roamY, z: 0 }, cam);
+    const dir = Math.cos(clock * 0.45 + c * 2.1) >= 0 ? 1 : -1;
+    drawCat(g, cp.x, cp.y, cp.scale * 0.85, clock + c, "walk", dir, c === 1 ? "#f2ece4" : "#d99d6a");
+  }
+
+  for (let idx = 0; idx < ROOFTOP_KIDS.length; idx++) {
+    const k = ROOFTOP_KIDS[idx];
+    const kp = project({ x: k.x, y: k.y, z: k.z }, cam);
+    drawChild(g, kp.x, kp.y, kp.scale * 0.95, k.pose, k.shirt, k.hair, clock, laughing, idx);
+  }
+}
+
+function drawLayer1Static(g: G, cam: Camera25D, theme: CourtTheme) {
   if (theme === "rooftop") {
-    drawRooftopSurround(g, cam, clock, laughing);
+    drawRooftopSurroundStatic(g, cam);
     return;
   }
 
@@ -943,7 +960,7 @@ function drawLayer1Surround(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
   g.fillStyle = "#d9f4a6cc";
   g.font = `italic 900 ${Math.max(8, Math.round(8.5 * abLeftTop.scale))}px Arial, sans-serif`;
   g.textAlign = "center";
-  g.fillText("RALLY 21  ·  BADMINTON CLUB", (abLeftTop.x + abRightTop.x) / 2, (abLeftTop.y + abLeftBot.y) / 2 + 3);
+  g.fillText("CẦU LOZ  ·  BADMINTON CLUB", (abLeftTop.x + abRightTop.x) / 2, (abLeftTop.y + abLeftBot.y) / 2 + 3);
 
   const bL1 = project({ x: -0.29, y: 0.23 }, cam);
   const bL2 = project({ x: -0.29, y: 0.78 }, cam);
@@ -965,16 +982,8 @@ function drawLayer1Surround(g: G, cam: Camera25D, theme: CourtTheme, clock: numb
   }
 }
 
-// LAYER 2: Court mat, painted lines, diagonal serve box, ground shadows & Sweet Spot ring
-function drawLayer2CourtMat(
-  g: G,
-  cam: Camera25D,
-  m: Match | null,
-  seat: number,
-  now: number,
-  theme: CourtTheme,
-  format: MatchFormat,
-) {
+// LAYER 2 STATIC: Court mat, 1v1 alley shading, chalk lines, painted brand text
+function drawLayer2Static(g: G, cam: Camera25D, theme: CourtTheme, format: MatchFormat) {
   if (theme !== "rooftop") {
     poly(g, courtQuad(-0.088, -0.048, 1.088, 1.048, cam));
     g.fillStyle = theme === "garden" ? "#e9c699" : "#96a88c";
@@ -1007,7 +1016,6 @@ function drawLayer2CourtMat(
       g.fill();
     }
   } else {
-    // Sunset-warm concrete court slabs & cracks
     for (const [y0, y1, col] of [
       [-0.04, 0.5, "#7e6e70"],
       [0.5, 1.04, "#746567"],
@@ -1016,13 +1024,11 @@ function drawLayer2CourtMat(
       g.fillStyle = col;
       g.fill();
     }
-    // Expansion joint & tiny rooftop cracks
     pLine(g, { x: -0.08, y: 0.25 }, { x: 1.08, y: 0.25 }, cam, "#5b4f52", 1.1);
     pLine(g, { x: -0.08, y: 0.75 }, { x: 1.08, y: 0.75 }, cam, "#5b4f52", 1.1);
     pLine(g, { x: 0.18, y: 0.61 }, { x: 0.31, y: 0.67 }, cam, "#4e4346", 0.9);
   }
 
-  // Shade outer doubles alleys slightly in 1v1 Singles so inner singles lines pop clearly
   if (format === "1v1") {
     poly(g, courtQuad(0, 0, SINGLES_X_MIN, 1, cam));
     g.fillStyle = "#0000002c";
@@ -1053,10 +1059,20 @@ function drawLayer2CourtMat(
   g.fillStyle = theme === "rooftop" ? "#f5e3ccaa" : "#dce9c8b0";
   g.textAlign = "center";
   g.font = `italic 900 ${Math.round(9 * topText.scale)}px Arial, sans-serif`;
-  g.fillText(theme === "rooftop" ? "SÂN PHỦI" : "RALLY CLUB", topText.x, topText.y);
+  g.fillText(theme === "rooftop" ? "SÂN PHỦI CẦU LOZ" : "CẦU LOZ CLUB", topText.x, topText.y);
   g.font = `italic 900 ${Math.round(9 * botText.scale)}px Arial, sans-serif`;
-  g.fillText(theme === "rooftop" ? "SÂN PHỦI 21" : "RALLY 21", botText.x, botText.y);
+  g.fillText(theme === "rooftop" ? "CẦU LOZ 21" : "CẦU LOZ", botText.x, botText.y);
   g.restore();
+}
+
+function drawLayer2Dynamic(
+  g: G,
+  cam: Camera25D,
+  m: Match | null,
+  seat: number,
+  now: number,
+  theme: CourtTheme,
+) {
 
   if (m?.phase === "serve") {
     const b = serviceBox(m);
@@ -1140,20 +1156,17 @@ function drawLayer2CourtMat(
 }
 
 function drawRacket(g: G, x: number, y: number, angle: number, color: string) {
+  const { head, strings } = getRacketPaths();
   g.save();
   g.translate(x, y);
   g.rotate(angle);
   line(g, [0, 1, 0, -18], "#345257", 2);
   line(g, [0, 0, 0, -5], "#efd1a1", 3.5);
-  const head = new Path2D();
-  head.ellipse(0, -24, 6.4, 9.5, 0, 0, Math.PI * 2);
   g.fillStyle = "#dce9df57";
   g.fill(head);
-  g.save();
-  g.clip(head);
-  for (let i = -6; i <= 6; i += 2.7) line(g, [i, -35, i, -13], "#e6eee4", 0.6);
-  for (let i = -33; i <= -15; i += 3) line(g, [-8, i, 8, i], "#e6eee4", 0.6);
-  g.restore();
+  g.strokeStyle = "#e6eee4aa";
+  g.lineWidth = 0.6;
+  g.stroke(strings);
   g.lineWidth = 2;
   g.strokeStyle = color;
   g.stroke(head);
@@ -1411,7 +1424,7 @@ function drawAthlete(
     line(g, [3, -44.7, 6, -44.3], hair, 0.8);
     g.strokeStyle = shade;
     g.lineWidth = 0.95;
-    g.stroke(new Path2D("M-1-37Q1-35 3-37"));
+    g.stroke(getPath("M-1-37Q1-35 3-37"));
   } else {
     oval(g, 0, -43, 10.8, 10.6, hair);
     shape(g, "M-9-48Q-5-57 5-52Q-2-53-8-46Z", "#ffffff25");
@@ -1644,7 +1657,7 @@ function drawLayer4Net(
   }
 }
 
-// LAYER 6: 3D Shuttlecock & Luminous Tapered 3D Ribbon Trail
+// LAYER 6: 3D Shuttlecock & Luminous Tapered 3D Ribbon Trail (batched for low draw calls)
 function drawLuminousTrail(
   g: G,
   pts: { x: number; y: number; scale: number }[],
@@ -1668,30 +1681,33 @@ function drawLuminousTrail(
   g.lineCap = "round";
   g.lineJoin = "round";
   const total = pts.length - 1;
-  for (let i = 0; i < total; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const fade = 1 - i / total; // 1 near shuttle -> 0 at tail
-    const headScale = (a.scale + b.scale) * 0.5;
+  const avgScale = (pts[0].scale + pts[total].scale) * 0.5;
+  const isJump = shot === "jump_smash";
 
-    // Outer luminous glow
-    g.globalAlpha = fade * (shot === "jump_smash" ? 0.55 : 0.36);
+  // 3 tapered glow bands instead of per-segment stroke calls
+  const bands = 3;
+  for (let b = 0; b < bands; b++) {
+    const i0 = Math.floor((b * total) / bands);
+    const i1 = Math.min(total, Math.ceil(((b + 1) * total) / bands));
+    if (i1 <= i0) continue;
+    const fade = 1 - b / bands;
+    g.globalAlpha = fade * (isJump ? 0.5 : 0.32);
     g.strokeStyle = glowColor;
-    g.lineWidth = Math.max(0.8, (shot === "jump_smash" ? 11 : 7.5) * fade * headScale);
+    g.lineWidth = Math.max(0.9, (isJump ? 10 : 7) * fade * avgScale);
     g.beginPath();
-    g.moveTo(a.x, a.y);
-    g.lineTo(b.x, b.y);
-    g.stroke();
-
-    // Crisp bright inner core
-    g.globalAlpha = fade * 0.92;
-    g.strokeStyle = "#fffef2";
-    g.lineWidth = Math.max(0.5, (shot === "jump_smash" ? 4.2 : 2.8) * fade * headScale);
-    g.beginPath();
-    g.moveTo(a.x, a.y);
-    g.lineTo(b.x, b.y);
+    g.moveTo(pts[i0].x, pts[i0].y);
+    for (let i = i0 + 1; i <= i1; i++) g.lineTo(pts[i].x, pts[i].y);
     g.stroke();
   }
+
+  // Crisp bright inner core in a single stroke
+  g.globalAlpha = 0.85;
+  g.strokeStyle = "#fffef2";
+  g.lineWidth = Math.max(0.8, (isJump ? 3.2 : 2.1) * avgScale);
+  g.beginPath();
+  g.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i <= total; i++) g.lineTo(pts[i].x, pts[i].y);
+  g.stroke();
   g.restore();
 }
 
@@ -1813,30 +1829,15 @@ function drawLeafCluster(g: G, x: number, y: number, r: number, sway: number) {
   g.restore();
 }
 
-function drawLayer7Foreground(
-  g: G,
-  cam: Camera25D,
-  m: Match | null,
-  seat: number,
-  now: number,
-  clock: number,
-  theme: CourtTheme,
-) {
+function drawStaticAtmosphere(g: G, cam: Camera25D, theme: CourtTheme) {
   const { w, h } = cam;
-  if (theme === "garden") {
-    const sway = Math.sin(clock * 1.1) * 4;
-    drawLeafCluster(g, 14, 18, 28, sway);
-    drawLeafCluster(g, w - 16, 22, 26, -sway * 0.8);
-    drawLeafCluster(g, 10, h - 18, 22, sway * 0.6);
-    drawLeafCluster(g, w - 12, h - 14, 24, -sway * 0.6);
-  } else if (theme === "rooftop") {
-    // Warm sunset glow wash at top-right corner
+  if (theme === "rooftop") {
     const glow = g.createRadialGradient(w * 0.78, 30, 10, w * 0.78, 30, w * 0.7);
     glow.addColorStop(0, "#ffbe6b20");
     glow.addColorStop(1, "#ffbe6b00");
     g.fillStyle = glow;
     g.fillRect(0, 0, w, h);
-  } else {
+  } else if (theme === "arena") {
     const vig = g.createRadialGradient(
       w * 0.5,
       h * 0.48,
@@ -1850,14 +1851,35 @@ function drawLayer7Foreground(
     g.fillStyle = vig;
     g.fillRect(0, 0, w, h);
   }
+}
+
+function drawDynamicForeground(
+  g: G,
+  cam: Camera25D,
+  m: Match | null,
+  seat: number,
+  now: number,
+  clock: number,
+  theme: CourtTheme,
+  renderPositions?: Point[],
+) {
+  const { w, h } = cam;
+  if (theme === "garden") {
+    const sway = Math.sin(clock * 1.1) * 4;
+    drawLeafCluster(g, 14, 18, 28, sway);
+    drawLeafCluster(g, w - 16, 22, 26, -sway * 0.8);
+    drawLeafCluster(g, 10, h - 18, 22, sway * 0.6);
+    drawLeafCluster(g, w - 12, h - 14, 24, -sway * 0.6);
+  }
 
   if (m?.lastQuality && now < m.lastQuality.until) {
     const q = m.lastQuality;
+    const qp = renderPositions?.[q.seat] ?? m.players[q.seat].pos;
     const progress = clamp((q.until - now) / 900, 0, 1);
-    const p = project({ ...local(m.players[q.seat].pos, seat), z: 0.22 }, cam);
+    const p = project({ ...local(qp, seat), z: 0.22 }, cam);
     g.save();
     g.globalAlpha = Math.min(1, progress * 1.6);
-    g.font = `italic 900 ${Math.round(14 * depthScale(local(m.players[q.seat].pos, seat).y))}px Arial, sans-serif`;
+    g.font = `italic 900 ${Math.round(14 * depthScale(local(qp, seat).y))}px Arial, sans-serif`;
     g.textAlign = "center";
     g.fillStyle = "#16241d";
     g.fillText(q.label, p.x + 1, p.y - (1 - progress) * 18 + 1);
@@ -1873,6 +1895,42 @@ function drawLayer7Foreground(
   }
 }
 
+type BgCacheEntry = {
+  key: string;
+  canvas: HTMLCanvasElement;
+};
+let bgCache: BgCacheEntry | null = null;
+
+function getStaticLayer(
+  w: number,
+  h: number,
+  dpr: number,
+  theme: CourtTheme,
+  format: MatchFormat,
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const cw = Math.max(1, Math.round(w * dpr));
+  const ch = Math.max(1, Math.round(h * dpr));
+  const key = `${cw}x${ch}:${theme}:${format}`;
+  if (bgCache && bgCache.key === key) return bgCache.canvas;
+
+  const off = bgCache?.canvas ?? document.createElement("canvas");
+  off.width = cw;
+  off.height = ch;
+  const og = off.getContext("2d", { alpha: false });
+  if (!og) return null;
+
+  og.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const staticCam = createCamera(w, h, 0, 0);
+  drawLayer0Static(og, staticCam, theme);
+  drawLayer1Static(og, staticCam, theme);
+  drawLayer2Static(og, staticCam, theme, format);
+  drawStaticAtmosphere(og, staticCam, theme);
+
+  bgCache = { key, canvas: off };
+  return off;
+}
+
 export function render(
   g: G,
   w: number,
@@ -1884,14 +1942,12 @@ export function render(
   themeOverride?: CourtTheme,
   formatOverride: MatchFormat = "2v2",
   speakingSeats?: boolean[],
+  dpr = 1,
+  smoothPositions?: Point[],
 ) {
   const theme: CourtTheme = themeOverride ?? m?.theme ?? "garden";
   const format: MatchFormat = m?.format ?? formatOverride;
   const f = m?.flight;
-  const anim = f ? flightPosition(f, now) : null;
-
-  const shuttleLocX = anim ? local(anim, seat).x : 0.5 + 0.14 * Math.sin(clock * 0.7);
-  const parallaxX = (0.5 - shuttleLocX) * 10;
 
   let shakeX = 0;
   let shakeY = 0;
@@ -1901,8 +1957,23 @@ export function render(
     shakeY = Math.cos(now * 0.43) * (mag * 0.75);
   }
 
-  const cam = createCamera(w, h, parallaxX, shakeX, shakeY, shuttleLocX);
+  const cam = createCamera(w, h, shakeX, shakeY);
   const laughing = m?.lastEvent?.type === "stumble" && now < m.lastEvent.until;
+
+  // Blit pre-cached static world (Layer 0 + Layer 1 static + Court lines + vignette) in 1 call!
+  const cachedBg = getStaticLayer(w, h, dpr, theme, format);
+  if (cachedBg) {
+    if (shakeX !== 0 || shakeY !== 0) {
+      g.fillStyle = theme === "rooftop" ? "#332c33" : theme === "arena" ? "#121917" : "#21503f";
+      g.fillRect(0, 0, w, h);
+    }
+    g.drawImage(cachedBg, shakeX, shakeY, w, h);
+  } else {
+    drawLayer0Static(g, cam, theme);
+    drawLayer1Static(g, cam, theme);
+    drawLayer2Static(g, cam, theme, format);
+    drawStaticAtmosphere(g, cam, theme);
+  }
 
   // Compute Rooftop alternating Dog & Cat schedule (32s cycle)
   let dogPos: { x: number; y: number; walking: boolean; dir: 1 | -1 } | null = null;
@@ -1911,6 +1982,9 @@ export function render(
   let catOnLineDir: 1 | -1 = -1;
 
   if (theme === "rooftop") {
+    drawRooftopFlags(g, cam, clock);
+    drawRooftopDynamic(g, cam, clock, !!laughing);
+
     const cyc = clock % 32;
     if (cyc < 11) {
       dogPos = { x: -0.26, y: 0.51, walking: false, dir: 1 };
@@ -1930,21 +2004,17 @@ export function render(
     }
   }
 
-  // Layer 0 & 1 & 2
-  drawLayer0Backdrop(g, cam, theme, clock);
-  drawLayer1Surround(g, cam, theme, clock, !!laughing);
-  drawLayer2CourtMat(g, cam, m, seat, now, theme, format);
+  // Layer 2 dynamic overlays (serve box, target circle, timing ring, shuttle shadow)
+  drawLayer2Dynamic(g, cam, m, seat, now, theme);
 
   const visibleSeats = m ? activeSeats(m) : format === "1v1" ? [0, 2] : [0, 1, 2, 3];
 
-  // Draw any dropped rackets lying/flying on the court
   if (m) {
     for (const i of visibleSeats) {
       if (m.players[i].droppedRacket) drawDroppedRacket(g, cam, m.players[i], seat, now);
     }
   }
 
-  // Resting/sleeping side Cat & resting Dog before net
   if (theme === "rooftop" && catSidePos) {
     const cp = project({ x: catSidePos.x, y: catSidePos.y, z: 0 }, cam);
     drawCat(g, cp.x, cp.y, cp.scale, clock, "sleep", catSidePos.dir);
@@ -1973,7 +2043,7 @@ export function render(
     .map((i) => {
       const pState = m?.players[i];
       const worldPos = pState
-        ? pState.pos
+        ? (smoothPositions?.[i] ?? pState.pos)
         : {
             x: previewHome[i].x + 0.028 * Math.sin(clock * 1.5 + i * 2),
             y: previewHome[i].y + 0.02 * Math.cos(clock + i),
@@ -2035,16 +2105,13 @@ export function render(
       v.callout,
     );
 
-  // Layer 3: Far court athletes (y < 0.5)
   athletes.filter((v) => v.locY < 0.5).forEach(drawOne);
 
-  // Walking Dog crossing underneath the clothesline
   if (theme === "rooftop" && dogPos && dogPos.walking) {
     const dp = project({ x: dogPos.x, y: dogPos.y, z: 0 }, cam);
     drawDog(g, dp.x, dp.y, dp.scale, clock, true, dogPos.dir);
   }
 
-  // Layer 4: 2.5D Net or Rooftop Clothesline (+ Cat walking along top of rope)
   drawLayer4Net(
     g,
     cam,
@@ -2056,14 +2123,11 @@ export function render(
     catOnLineDir,
   );
 
-  // Layer 5: Near court athletes (y >= 0.5)
   athletes.filter((v) => v.locY >= 0.5).forEach(drawOne);
 
-  // Layer 6: 3D Shuttlecock & Luminous Trails
   drawLayer6Shuttle(g, cam, m, seat, now, clock);
 
-  // Layer 7: Foreground Framing & Floating FX
-  drawLayer7Foreground(g, cam, m, seat, now, clock, theme);
+  drawDynamicForeground(g, cam, m, seat, now, clock, theme, smoothPositions);
 
   void OVERHEAD_MIN_Z;
 }

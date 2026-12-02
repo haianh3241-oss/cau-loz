@@ -1,20 +1,53 @@
-type StoredRoom = {
+import { hub } from "./room-hub.mjs";
+
+export type RamRoomEntry = {
   code: string;
   revision: number;
   data: string;
+  roomObj?: unknown;
   expires: number;
 };
 
-type GlobalRoomCache = typeof globalThis & {
-  __rallyRooms?: Map<string, StoredRoom>;
-};
+const rooms: Map<string, RamRoomEntry> = hub.rooms;
 
-const rooms: Map<string, StoredRoom> =
-  (globalThis as GlobalRoomCache).__rallyRooms ??
-  ((globalThis as GlobalRoomCache).__rallyRooms = new Map<string, StoredRoom>());
+export function pruneRamRooms(now: number) {
+  for (const [code, row] of rooms.entries()) {
+    if (row.expires < now) {
+      rooms.delete(code);
+    }
+  }
+}
+
+export function insertRamRoom(code: string, roomObj: unknown, expires: number, now: number): boolean {
+  const existing = rooms.get(code);
+  if (existing && existing.expires >= now) return false;
+  rooms.set(code, {
+    code,
+    revision: 0,
+    data: "",
+    roomObj,
+    expires,
+  });
+  return true;
+}
+
+export function getRamRoom(code: string, now: number): RamRoomEntry | null {
+  const cur = rooms.get(code);
+  if (!cur || cur.expires <= now) return null;
+  if (!cur.roomObj && cur.data) {
+    cur.roomObj = JSON.parse(cur.data);
+  }
+  return cur;
+}
+
+export function touchRamRoom(entry: RamRoomEntry, expires: number) {
+  entry.revision += 1;
+  entry.expires = expires;
+  entry.data = "";
+}
 
 /**
- * In-memory D1-compatible room store used when running outside Cloudflare Workers (e.g. Render Node.js).
+ * In-memory D1-compatible fallback kept for SQL callers when Cloudflare env.DB is absent.
  */
 export const memoryD1 = {
   prepare(sql: string) {

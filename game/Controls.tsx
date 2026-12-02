@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import {
   Check,
   Flame,
@@ -21,6 +21,7 @@ export type HudSettings = {
   opacity: number;
   leftHanded: boolean;
   ptt: boolean;
+  graphics: "smooth" | "sharp";
   joy: HudOffset;
   dash: HudOffset;
   actions: HudOffset;
@@ -31,6 +32,7 @@ export const DEFAULT_HUD: HudSettings = {
   opacity: 0.96,
   leftHanded: false,
   ptt: false,
+  graphics: "smooth",
   joy: { x: 0, y: 0 },
   dash: { x: 0, y: 0 },
   actions: { x: 0, y: 0 },
@@ -55,6 +57,7 @@ type Props = {
   isOnline: boolean;
   micMuted: boolean;
   speaking: boolean;
+  pingMs?: number | null;
   onToggleMic?: () => void;
   onPttChange?: (held: boolean) => void;
   onMoveChange: (dir: Point) => void;
@@ -85,6 +88,7 @@ export default function Controls({
   isOnline,
   micMuted,
   speaking,
+  pingMs,
   onToggleMic,
   onPttChange,
   onMoveChange,
@@ -96,8 +100,9 @@ export default function Controls({
   onFinishEditHud,
 }: Props) {
   const joyRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
+  const joyBox = useRef<{ cx: number; cy: number; maxR: number } | null>(null);
   const pointerId = useRef<number | null>(null);
-  const [knob, setKnob] = useState<Point>({ x: 0, y: 0 });
   const dragState = useRef<{
     target: "joy" | "dash" | "actions";
     pid: number;
@@ -108,29 +113,45 @@ export default function Controls({
 
   if (!active && !editing) return null;
 
-  const updateJoy = (clientX: number, clientY: number) => {
+  const setKnobDom = (kx: number, ky: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${kx}px, ${ky}px, 0)`;
+    }
+  };
+
+  const measureJoy = () => {
     const el = joyRef.current;
-    if (!el) return;
+    if (!el) return null;
     const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const maxR = rect.width * 0.38;
-    const dx = clientX - cx;
-    const dy = clientY - cy;
+    const box = {
+      cx: rect.left + rect.width / 2,
+      cy: rect.top + rect.height / 2,
+      maxR: rect.width * 0.38,
+    };
+    joyBox.current = box;
+    return box;
+  };
+
+  const updateJoy = (clientX: number, clientY: number) => {
+    const box = joyBox.current ?? measureJoy();
+    if (!box) return;
+    const dx = clientX - box.cx;
+    const dy = clientY - box.cy;
     const d = Math.hypot(dx, dy);
-    const clamped = Math.min(d, maxR);
+    const clamped = Math.min(d, box.maxR);
     const ang = Math.atan2(dy, dx);
     const kx = d > 1 ? Math.cos(ang) * clamped : 0;
     const ky = d > 1 ? Math.sin(ang) * clamped : 0;
-    setKnob({ x: kx, y: ky });
-    const nx = maxR > 0 ? kx / maxR : 0;
-    const ny = maxR > 0 ? ky / maxR : 0;
+    setKnobDom(kx, ky);
+    const nx = box.maxR > 0 ? kx / box.maxR : 0;
+    const ny = box.maxR > 0 ? ky / box.maxR : 0;
     onMoveChange(Math.hypot(nx, ny) < 0.14 ? { x: 0, y: 0 } : { x: nx, y: ny });
   };
 
   const resetJoy = () => {
     pointerId.current = null;
-    setKnob({ x: 0, y: 0 });
+    joyBox.current = null;
+    setKnobDom(0, 0);
     onMoveChange({ x: 0, y: 0 });
   };
 
@@ -218,6 +239,17 @@ export default function Controls({
           </div>
 
           <div className="hudrighttools">
+            {isOnline && typeof pingMs === "number" && (
+              <span
+                className={
+                  "pingbadge" + (pingMs > 140 ? " bad" : pingMs > 80 ? " mid" : "")
+                }
+                title="Độ trễ mạng"
+              >
+                <i />
+                {pingMs}ms
+              </span>
+            )}
             {isOnline && (
               <button
                 type="button"
@@ -290,6 +322,7 @@ export default function Controls({
                 e.preventDefault();
                 pointerId.current = e.pointerId;
                 e.currentTarget.setPointerCapture(e.pointerId);
+                measureJoy();
                 updateJoy(e.clientX, e.clientY);
               }}
               onPointerMove={(e) => {
@@ -317,10 +350,7 @@ export default function Controls({
               onLostPointerCapture={resetJoy}
             >
               <div className="joyring" />
-              <div
-                className="joyknob"
-                style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-              />
+              <div ref={knobRef} className="joyknob" />
             </div>
 
             <button
