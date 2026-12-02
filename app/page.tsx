@@ -1,42 +1,45 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Volume2,
-  VolumeX,
   Gamepad2,
   UsersRound,
   User,
   Hash,
   Plus,
-  BookOpen,
-  Eye,
-  Cpu,
-  Flag,
   Trophy,
-  Radio,
   Copy,
   Link as LinkIcon,
   DoorOpen,
   Check,
   X,
-  ChevronRight,
-  Maximize2,
-  Minimize2,
   Keyboard,
   RotateCcw,
   Flame,
   Wind,
-  LogOut,
   Play,
   Footprints,
   Settings,
   Mic,
   MicOff,
   Move,
+  Shirt,
+  ChevronDown,
+  BookOpen,
 } from "lucide-react";
 import Arena from "../game/Arena";
 import Controls, { DEFAULT_HUD, type HudSettings } from "../game/Controls";
 import { VoiceManager, type P2PGamePacket, type VoiceSignal } from "../game/voice";
+import {
+  BOTTOM_COLORS,
+  BOTTOM_STYLES,
+  FOOTWEAR_OPTIONS,
+  RACKET_OPTIONS,
+  SHIRT_COLORS,
+  SHIRT_STYLES,
+  defaultProfileForSeat,
+  sanitizeProfile,
+  type PlayerProfile,
+} from "../game/profile";
 import {
   canSmashNow,
   hit,
@@ -52,6 +55,7 @@ import {
   type Point,
   type Technique,
 } from "../game/match";
+import { drawAthletePreview } from "../game/render";
 import { sound, unlockAudio } from "../game/audio";
 
 type Room = {
@@ -61,6 +65,7 @@ type Room = {
   format?: MatchFormat;
   theme?: CourtTheme;
   players: boolean[];
+  profiles?: PlayerProfile[];
   voice?: boolean[];
   signals?: VoiceSignal[];
   match: Match | null;
@@ -72,25 +77,24 @@ type Mode = "lobby" | "practice" | "online";
 const techniques = [
   {
     icon: Footprints,
-    name: "Di chuyển & Thể lực",
-    action: "Cần trái / WASD · Đứng nghỉ tự hồi",
-    text: "Đánh ~10 quả liên tiếp tốn thể lực, đứng nghỉ tự hồi. Cố Lướt (8% TL) lúc 0% thể lực sẽ vấp ngã văng vợt lên trời — phải chạy nhặt lại!",
+    name: "Di chuyển, Lướt & Thể lực",
+    action: "Cần trái / WASD · Shift/Space Lướt",
+    text: "Đánh ~10 quả liên tiếp tốn thể lực, đứng yên tự hồi. Cố Lướt (8% TL) lúc 0% thể lực sẽ vấp ngã văng vợt lên trời — phải chạy tới nhặt lại!",
   },
   {
     icon: Wind,
-    name: "Phông · Bỏ nhỏ · Ve trái",
-    action: "J/1 Phông · K/2 Bỏ nhỏ · L/3 Ve trái",
-    text: "Cầu lông nổ nhanh đầu pha và hãm tốc cuối sân. Ve trái xoáy chéo sân & dùng để Kê vợt phản Smash!",
+    name: "Phông · Bỏ nhỏ · Ve cầu",
+    action: "J/1 Phông · K/2 Bỏ nhỏ · L/3 Ve cầu",
+    text: "Cầu lông nổ nhanh đầu pha và hãm tốc cuối sân. Ve cầu xoáy chéo sân & dùng để Kê vợt phản Smash!",
   },
   {
     icon: Flame,
     name: "Đập cầu · Nộ & Tay cầm",
     action: "U/4 Đập thường / Nộ Smash · Tay cầm",
-    text: "Bấm Đập mọi lúc khi cầu cao (cầu thấp sẽ phản tạt ngang). Đầy 100% Nộ hồi đầy Thể lực & giữ vĩnh viễn tới khi Siêu Đập!",
+    text: "Bấm Đập khi cầu cao (cầu thấp sẽ phản tạt ngang). Đầy 100% Nộ hồi đầy Thể lực & giữ vĩnh viễn tới khi tung Siêu Đập!",
   },
 ];
 
-const names = ["Lime 1", "Lime 2", "Hồng 1", "Hồng 2"];
 const label = (side: number) => (side === 0 ? "Đội Lime" : "Đội Hồng");
 
 function Dialog({
@@ -133,19 +137,54 @@ function Dialog({
   );
 }
 
+function WardrobePreview({ profile }: { profile: PlayerProfile }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const profileRef = useRef(profile);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const g = el.getContext("2d");
+    if (!g) return;
+    let raf = 0;
+    const loop = (ms: number) => {
+      raf = requestAnimationFrame(loop);
+      drawAthletePreview(g, el.width, el.height, profileRef.current, ms / 1000);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={180}
+      height={160}
+      className="wardrobepreview"
+      aria-label="Xem trước trang phục nhân vật"
+    />
+  );
+}
+
 export default function Game() {
   const [mode, setMode] = useState<Mode>("lobby");
   const [room, setRoom] = useState<Room | null>(null);
   const [practice, setPractice] = useState<Match | null>(null);
-  const [theme, setTheme] = useState<CourtTheme>("garden");
-  const [format, setFormat] = useState<MatchFormat>("2v2");
-  const [dialog, setDialog] = useState<"join" | "help" | "leave" | "settings" | null>(null);
+  const [theme, setTheme] = useState<CourtTheme>("rooftop");
+  const [format, setFormat] = useState<MatchFormat>("1v1");
+  const [roomOpen, setRoomOpen] = useState(false);
+  const [dialog, setDialog] = useState<"join" | "leave" | "settings" | "wardrobe" | null>(null);
+  const [settingsTab, setSettingsTab] = useState<"controls" | "guide">("controls");
+  const [profile, setProfile] = useState<PlayerProfile>(() => defaultProfileForSeat(0, false));
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [hint, setHint] = useState("");
   const [enabled, setEnabled] = useState(true);
-  const [wide, setWide] = useState(false);
   const [offline, setOffline] = useState(false);
   const [padState, setPadState] = useState({ connected: false, touchHidden: false });
   const [offsetMs, setOffsetMs] = useState(0);
@@ -180,6 +219,7 @@ export default function Game() {
   const roomRef = useRef<Room | null>(null);
   const practiceRef = useRef<Match | null>(null);
   const matchRef = useRef<Match | null>(null);
+  const profileRef = useRef<PlayerProfile>(defaultProfileForSeat(0, false));
   const joyDirRef = useRef<Point>({ x: 0, y: 0 });
   const speakingSeatsRef = useRef<boolean[]>([false, false, false, false]);
   const voiceMgr = useRef<VoiceManager | null>(null);
@@ -190,7 +230,6 @@ export default function Game() {
   const lastSound = useRef("");
   const hitInFlight = useRef(false);
   const lastHudSync = useRef(0);
-  const arenaPanel = useRef<HTMLElement>(null);
   const gestureBusy = useRef(false);
 
   const isMatch = (mode === "online" && !!room?.match) || mode === "practice";
@@ -204,6 +243,16 @@ export default function Game() {
       : (practice?.format ?? format);
   const visibleSeats = activeFormat === "1v1" ? [0, 2] : [0, 1, 2, 3];
   const roomFull = room ? visibleSeats.every((i) => room.players[i]) : false;
+
+  const activeProfiles: PlayerProfile[] =
+    mode === "online" && room?.profiles
+      ? room.profiles
+      : [
+          profile,
+          defaultProfileForSeat(1, true),
+          defaultProfileForSeat(2, true),
+          defaultProfileForSeat(3, true),
+        ];
 
   const refreshHud = useCallback((match: Match | null, mySeat: number, now: number) => {
     if (!match) return;
@@ -250,6 +299,10 @@ export default function Game() {
     matchRef.current =
       mode === "practice" ? practiceRef.current : mode === "online" ? (roomRef.current?.match ?? null) : null;
   }, [mode, room, practice]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   const notice = useCallback((s: string) => {
     setHint(s);
@@ -307,48 +360,45 @@ export default function Game() {
     }
   }, []);
 
-  const handleP2PPacket = useCallback(
-    (pkt: P2PGamePacket) => {
-      const live = matchRef.current;
-      const r = roomRef.current;
-      if (!live || !r || pkt.seat === r.seat) return;
-      const now = Date.now() + serverOffset.current;
+  const handleP2PPacket = useCallback((pkt: P2PGamePacket) => {
+    const live = matchRef.current;
+    const r = roomRef.current;
+    if (!live || !r || pkt.seat === r.seat) return;
+    const now = Date.now() + serverOffset.current;
 
-      if (pkt.t === "pos" && live.phase === "flight") {
-        const ps = live.players[pkt.seat];
-        if (ps) {
-          ps.pos = { x: pkt.x, y: pkt.y };
-          ps.vel = { x: pkt.vx, y: pkt.vy };
-          p2pPosAt.current[pkt.seat] = Date.now();
-        }
-        return;
+    if (pkt.t === "pos" && live.phase === "flight") {
+      const ps = live.players[pkt.seat];
+      if (ps) {
+        ps.pos = { x: pkt.x, y: pkt.y };
+        ps.vel = { x: pkt.vx, y: pkt.vy };
+        p2pPosAt.current[pkt.seat] = Date.now();
       }
+      return;
+    }
 
-      if (pkt.t === "dash" && live.phase === "flight") {
-        const ps = live.players[pkt.seat];
-        if (ps) ps.pos = pkt.pos;
-        if (triggerDash(live, pkt.seat, pkt.dir, now) && soundOn.current && now >= (ps?.stumbleUntil ?? 0)) {
-          sound("dash");
-        }
-        return;
+    if (pkt.t === "dash" && live.phase === "flight") {
+      const ps = live.players[pkt.seat];
+      if (ps) ps.pos = pkt.pos;
+      if (triggerDash(live, pkt.seat, pkt.dir, now) && soundOn.current && now >= (ps?.stumbleUntil ?? 0)) {
+        sound("dash");
       }
+      return;
+    }
 
-      if (pkt.t === "hit" && live.serial === pkt.serial) {
-        const err = hit(
-          live,
-          pkt.seat,
-          { technique: pkt.technique as Technique, aimX: pkt.aimX, pos: pkt.pos },
-          now,
-          pkt.at,
-        );
-        if (!err && live.phase === "flight" && live.flight) {
-          playedSoundSerial.current = live.serial;
-          if (soundOn.current) sound(live.flight.shot);
-        }
+    if (pkt.t === "hit" && live.serial === pkt.serial) {
+      const err = hit(
+        live,
+        pkt.seat,
+        { technique: pkt.technique as Technique, aimX: pkt.aimX, pos: pkt.pos },
+        now,
+        pkt.at,
+      );
+      if (!err && live.phase === "flight" && live.flight) {
+        playedSoundSerial.current = live.serial;
+        if (soundOn.current) sound(live.flight.shot);
       }
-    },
-    [],
-  );
+    }
+  }, []);
 
   const syncVoice = useCallback(
     (r: Room) => {
@@ -382,7 +432,6 @@ export default function Game() {
       }
 
       const prev = roomRef.current?.match;
-      // Do not regress local predicted shot while authoritative packet is still in transit
       if (
         prev &&
         data.match &&
@@ -408,6 +457,12 @@ export default function Game() {
         }
       }
 
+      const wasPlaying = !!prev;
+      const nowPlaying = !!data.match;
+      if (!wasPlaying && nowPlaying) {
+        setRoomOpen(false);
+      }
+
       roomRef.current = data;
       matchRef.current = data.match;
       if (data.theme) setTheme(data.theme);
@@ -417,6 +472,7 @@ export default function Game() {
       sessionStorage.setItem("r21-room", data.code);
 
       const mNow = data.match;
+      const profKey = (data.profiles ?? []).map((p) => `${p.name}|${p.shirtStyle}${p.shirtColor}${p.bottomStyle}${p.bottomColor}${p.footwear}${p.racket}`).join(",");
       const uiKey =
         data.code +
         ":" +
@@ -432,6 +488,8 @@ export default function Game() {
         ":" +
         (data.voice ?? []).join("") +
         ":" +
+        profKey +
+        ":" +
         (mNow ? `${mNow.serial}:${mNow.phase}:${mNow.score[0]}:${mNow.score[1]}:${mNow.server}` : "none");
 
       if (lastUiKey.current !== uiKey) {
@@ -440,7 +498,6 @@ export default function Game() {
       }
       setMode("online");
 
-      // Connect WebRTC mesh early so UDP DataChannel is active even without mic
       const playerCount = data.players.filter(Boolean).length;
       if (playerCount > 1 || voiceMgr.current || data.voice?.some(Boolean) || (data.signals && data.signals.length > 0)) {
         syncVoice(data);
@@ -460,10 +517,15 @@ export default function Game() {
       const g = ++generation.current;
       const t = Date.now();
       try {
-        const data = await api(op, roomCode, op === "create" ? { theme, format } : {});
+        const extra =
+          op === "create"
+            ? { theme, format, profile: profileRef.current }
+            : { profile: profileRef.current };
+        const data = await api(op, roomCode, extra);
         if (g !== generation.current) return;
         apply(data, t);
         setDialog(null);
+        setRoomOpen(true);
         setHint("");
         const u = new URL(location.href);
         u.searchParams.set("room", data.code);
@@ -496,6 +558,14 @@ export default function Game() {
     if (savedTheme === "arena" || savedTheme === "garden" || savedTheme === "rooftop") setTheme(savedTheme);
     const savedFormat = localStorage.getItem("r21-format");
     if (savedFormat === "1v1" || savedFormat === "2v2") setFormat(savedFormat);
+    try {
+      const savedProfile = JSON.parse(localStorage.getItem("cauloz-profile") || "null");
+      if (savedProfile && typeof savedProfile === "object") {
+        const clean = sanitizeProfile(savedProfile, 0);
+        profileRef.current = clean;
+        setProfile(clean);
+      }
+    } catch {}
     try {
       const savedHud = JSON.parse(localStorage.getItem("r21-hud") || "null");
       if (savedHud && typeof savedHud === "object") {
@@ -551,7 +621,7 @@ export default function Game() {
     setError("");
     setHint("");
     setDialog(null);
-    setWide(false);
+    setRoomOpen(false);
     setOffline(false);
     sessionStorage.removeItem("r21-room");
     const u = new URL(location.href);
@@ -559,7 +629,6 @@ export default function Game() {
     history.replaceState(null, "", u);
   }, []);
 
-  // Real-time WebSocket connection + fallback HTTP polling
   useEffect(() => {
     if (mode !== "online" || !room?.code) return;
     let cancelled = false;
@@ -716,15 +785,15 @@ export default function Game() {
     return () => clearInterval(id);
   }, [mode]);
 
-  useEffect(() => {
-    if (isMatch && window.innerWidth < 760) {
-      const id = setTimeout(
-        () => arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
-        80,
-      );
-      return () => clearTimeout(id);
-    }
-  }, [isMatch]);
+  const buildLocalProfiles = useCallback(
+    (p: PlayerProfile) => [
+      p,
+      defaultProfileForSeat(1, true),
+      defaultProfileForSeat(2, true),
+      defaultProfileForSeat(3, true),
+    ],
+    [],
+  );
 
   const startPracticeWith = useCallback(
     (chosenFormat: MatchFormat) => {
@@ -732,7 +801,7 @@ export default function Game() {
       setError("");
       lastSound.current = "";
       const now = Date.now();
-      const game = newMatch(now, theme, chosenFormat);
+      const game = newMatch(now, theme, chosenFormat, buildLocalProfiles(profileRef.current));
       practiceRef.current = game;
       matchRef.current = game;
       refreshHud(game, 0, now);
@@ -740,18 +809,16 @@ export default function Game() {
       setMode("practice");
       setHint("");
       setDialog(null);
+      setRoomOpen(false);
     },
-    [theme, unlock, refreshHud],
+    [buildLocalProfiles, refreshHud, theme, unlock],
   );
 
-  const startPractice = useCallback(
-    () => startPracticeWith(format),
-    [startPracticeWith, format],
-  );
+  const startPractice = useCallback(() => startPracticeWith(format), [startPracticeWith, format]);
 
   const onTickPractice = useCallback(
     (now: number, dtMs: number) => {
-      if (mode !== "practice" || dialog || editingHud) return;
+      if (mode !== "practice" || dialog || editingHud || roomOpen) return;
       const game = practiceRef.current;
       if (!game) return;
       const prevSerial = game.serial;
@@ -768,10 +835,9 @@ export default function Game() {
         setPractice({ ...game, score: [...game.score] });
       }
     },
-    [mode, dialog, editingHud, refreshHud],
+    [mode, dialog, editingHud, roomOpen, refreshHud],
   );
 
-  // Sound trigger on phase / serial change (skip if predicted shot already played SFX at 0ms)
   useEffect(() => {
     if (!isMatch || !m) return;
     const id = mode + ":" + m.serial + ":" + m.phase;
@@ -785,7 +851,6 @@ export default function Game() {
     }
   }, [isMatch, m, m?.serial, m?.phase, mode]);
 
-  // Subtle 15Hz HUD refresh in online mode so Rage / Dash cooldown rings stay live
   useEffect(() => {
     if (mode !== "online" || !room?.match) return;
     const id = setInterval(() => {
@@ -820,9 +885,7 @@ export default function Game() {
         vy: vel.y,
       });
       if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({ t: "pos", x: pos.x, y: pos.y, vx: vel.x, vy: vel.y }),
-        );
+        wsRef.current.send(JSON.stringify({ t: "pos", x: pos.x, y: pos.y, vx: vel.x, vy: vel.y }));
       }
     },
     [mode],
@@ -962,6 +1025,21 @@ export default function Game() {
     notice("Đã đặt lại vị trí mặc định");
   }, [notice]);
 
+  const updateProfile = useCallback(
+    (next: PlayerProfile) => {
+      setProfile(next);
+      profileRef.current = next;
+      localStorage.setItem("cauloz-profile", JSON.stringify(next));
+      if (practiceRef.current?.profiles) {
+        practiceRef.current.profiles[0] = next;
+      }
+      if (mode === "online" && roomRef.current) {
+        sendRealtimeOp("profile", { profile: next });
+      }
+    },
+    [mode, sendRealtimeOp],
+  );
+
   const toggleMic = useCallback(async () => {
     if (mode !== "online" || !roomRef.current) return;
     const vm = getVoice();
@@ -1074,20 +1152,6 @@ export default function Game() {
     }
   };
 
-  useEffect(() => {
-    if (!wide) return;
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setWide(false);
-    };
-    const old = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", esc);
-    return () => {
-      document.body.style.overflow = old;
-      window.removeEventListener("keydown", esc);
-    };
-  }, [wide]);
-
   function toggleSound() {
     const on = !enabled;
     soundOn.current = on;
@@ -1131,7 +1195,7 @@ export default function Game() {
       const data = await api("start", room.code, { theme: activeTheme, format: activeFormat });
       if (g === generation.current) {
         apply(data, t);
-        arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        setRoomOpen(false);
       }
     } catch (e) {
       setError((e as Error).message);
@@ -1179,71 +1243,51 @@ export default function Game() {
           : label(m.pointTo) + " ghi điểm!"
         : "";
 
-  const instruction = !isMatch
-    ? "Xem trước"
-    : offline
-      ? "Đang kết nối lại"
-      : mode === "practice"
-        ? "Đấu tập"
-        : "Trực tuyến";
-
-  const stateTitle =
-    m?.phase === "serve"
-      ? m.server === seat
-        ? "Bạn giao cầu"
-        : names[m.server] + " giao cầu"
-      : m?.phase === "flight"
-        ? m.queued[seat]
-          ? "Đã vào thế đánh"
-          : m.flight?.receiver === seat
-            ? "Đón cầu"
-            : team(m.flight!.sender) === team(seat)
-              ? "Đối thủ đón cầu"
-              : "Đồng đội đón cầu"
-        : m?.phase === "over"
-          ? "Kết thúc ván"
-          : "Kết quả pha cầu";
+  const serverName = m
+    ? (activeProfiles[m.server]?.name ?? `VĐV ${m.server + 1}`)
+    : "";
 
   const stateTip =
     m?.phase === "serve"
       ? m.server === seat
-        ? "Bấm Giao sâu / Giao ngắn / Ve trái (kết hợp cần trái chỉnh góc)."
-        : "Đợi người giao phát cầu vào ô sáng."
+        ? "Bạn giao cầu: Bấm Giao sâu / Giao ngắn / Ve cầu"
+        : `Đợi ${serverName} phát cầu vào ô sáng`
       : m?.phase === "flight"
         ? hasNoRacket
-          ? "Văng vợt rồi! Chạy tới vị trí cây vợt đang sáng để nhặt lại!"
+          ? "Văng vợt rồi! Chạy tới nhặt lại vợt!"
           : incomingSmash
-            ? "Đối thủ đang Đập cầu! Bấm Ve trái đúng nhịp để Kê vợt phản đòn!"
+            ? "Đối thủ Đập! Bấm Ve cầu để Phản đập!"
             : rageActive
-              ? "ĐANG NỘ (Thể lực vô hạn): Đón cầu cao và bấm NỘ SMASH để Siêu Đập!"
+              ? "ĐANG NỘ (Vô hạn TL): Đón cầu cao & bấm NỘ SMASH!"
               : staminaVal <= 5
-                ? "Cạn thể lực! Đứng yên hồi sức — cố Lướt sẽ vấp ngã văng vợt!"
-                : "Di chuyển vào vòng nhịp và chọn kỹ thuật (Đập cầu mở khi cầu cao)."
+                ? "Hết thể lực! Đứng yên hồi sức — cố Lướt sẽ ngã!"
+                : m.queued[seat]
+                  ? "Đã vào thế đánh"
+                  : ""
         : m?.call || "";
-
-  const openHelp = () => {
-    setDialog("help");
-    setError("");
-  };
-
-  const openSettings = () => {
-    setDialog("settings");
-    setError("");
-  };
 
   const canSwitchTheme =
     mode === "lobby" || mode === "practice" || (mode === "online" && room?.host === room?.seat && (!m || m.phase === "over"));
 
+  const roomBtnLabel =
+    mode === "online" && room
+      ? `${room.code} (${visibleSeats.filter((i) => room.players[i]).length}/${visibleSeats.length})`
+      : mode === "practice"
+        ? `Đấu tập (${activeFormat})`
+        : "Phòng chơi";
+
   return (
-    <main className={isMatch ? "playing" : ""}>
-      <header className="topbar">
-        <div className="topin">
+    <main className={"courtshell" + (isMatch ? " playing" : "")}>
+      {/* Compact top HUD strip — zero wasted Lobby/Intro header */}
+      <header className="hudbar">
+        <div className="hudleft">
           <button
-            className="brand"
-            aria-label="Cầu loz, sảnh đấu"
+            type="button"
+            className="minibrand"
+            aria-label="Cầu loz"
             onClick={() => {
               if (mode !== "lobby") setDialog("leave");
-              else window.scrollTo({ top: 0, behavior: "smooth" });
+              else setRoomOpen((v) => !v);
             }}
           >
             <img src="/court/shuttle.svg" alt="" />
@@ -1251,187 +1295,235 @@ export default function Game() {
               CẦU <em>LOZ</em>
             </span>
           </button>
-          <nav>
-            <button
-              className="navitem current"
-              onClick={() => {
-                if (mode !== "lobby") setDialog("leave");
-                else window.scrollTo({ top: 0, behavior: "smooth" });
-              }}
-            >
-              <Gamepad2 />
-              Sảnh đấu
-            </button>
-            <button className="navitem" onClick={openHelp}>
-              <BookOpen />
-              Hướng dẫn
-            </button>
-            <button className="navitem" onClick={openSettings}>
-              <Settings />
-              <span>Cài đặt</span>
-            </button>
-          </nav>
-          <button
-            className={"audio" + (enabled ? " on" : "")}
-            aria-pressed={enabled}
-            aria-label={enabled ? "Tắt âm thanh" : "Bật âm thanh"}
-            onClick={toggleSound}
-          >
-            {enabled ? <Volume2 /> : <VolumeX />}
-            <span>Âm thanh</span>
+          <span className="courttag">
+            {activeTheme === "arena"
+              ? "Trong nhà"
+              : activeTheme === "rooftop"
+                ? "Sân phủi"
+                : "Sân vườn"}
+            {" · "}
+            {activeFormat}
+          </span>
+        </div>
+
+        <div className="miniscore" aria-label="Tỷ số">
+          <span className="team lime">
             <i />
+            <b>LIME</b>
+          </span>
+          <div className="digits compactdigits">
+            <b>{String(m?.score[0] ?? 0).padStart(2, "0")}</b>
+            <s>:</s>
+            <b>{String(m?.score[1] ?? 0).padStart(2, "0")}</b>
+          </div>
+          <span className="team pink">
+            <b>HỒNG</b>
+            <i />
+          </span>
+        </div>
+
+        <div className="hudactions">
+          {offline && <span className="offpill">Mạng yếu</span>}
+          <button
+            type="button"
+            className={"roombtn" + (roomOpen ? " open" : "") + (mode !== "lobby" ? " live" : "")}
+            aria-expanded={roomOpen}
+            onClick={() => setRoomOpen((v) => !v)}
+          >
+            <UsersRound size={15} />
+            <span>{roomBtnLabel}</span>
+            <ChevronDown size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="toolicon"
+            aria-label="Tủ đồ"
+            title="Tủ đồ & Nhân vật"
+            onClick={() => {
+              setRoomOpen(false);
+              setDialog("wardrobe");
+            }}
+          >
+            <Shirt size={16} />
+            <span className="tooltext">Tủ đồ</span>
+          </button>
+
+          <button
+            type="button"
+            className="toolicon"
+            aria-label="Cài đặt & Hướng dẫn"
+            title="Cài đặt & Hướng dẫn"
+            onClick={() => {
+              setRoomOpen(false);
+              setSettingsTab("controls");
+              setDialog("settings");
+              setError("");
+            }}
+          >
+            <Settings size={16} />
           </button>
         </div>
       </header>
 
-      <div className="wrap">
-        <section className="intro">
-          <div>
-            <div className="eyebrow">
-              <i /> CẦU LOZ CLUB · 2.5D
-            </div>
-            <h1>
-              {mode === "practice" ? "ĐẤU TẬP" : mode === "online" ? "PHÒNG ĐẤU" : "SẢNH ĐẤU"}
-              <b>.</b>
-            </h1>
-            <p>
-              {mode === "lobby"
-                ? "Cầu lông đơn & đôi 2.5D. Chủ động di chuyển, điều cầu kỹ thuật và bùng nổ Nộ Smash."
-                : mode === "practice"
-                  ? activeFormat === "1v1"
-                    ? "Đánh đơn 1v1 so tài trực tiếp với tay vợt máy."
-                    : "Tập phối hợp cùng đồng đội máy và hai tay vợt đối thủ."
-                  : "Cùng bạn bè tranh tài trong phòng " + room?.code + "."}
-            </p>
-          </div>
-          {mode === "lobby" && (
-            <button className="mobilepractice" onClick={startPractice}>
-              <Play />
-              Đấu tập
-            </button>
-          )}
-          <div className="specs">
-            <span>
-              {activeFormat === "1v1" ? <User /> : <UsersRound />}
-              {activeFormat === "1v1" ? "1 vs 1" : "2 vs 2"}
-            </span>
-            <span>
-              <Trophy />
-              21 điểm
-            </span>
-          </div>
-        </section>
+      {/* Full-viewport 2.5D Court Playfield */}
+      <div className="playfield fullplay" onContextMenu={(e) => e.preventDefault()}>
+        <Arena
+          matchRef={matchRef}
+          theme={activeTheme}
+          format={activeFormat}
+          seat={seat}
+          offset={mode === "online" ? offsetMs : 0}
+          active={isMatch}
+          graphics={hudSettings.graphics}
+          profiles={activeProfiles}
+          joyDirRef={joyDirRef}
+          speakingSeatsRef={speakingSeatsRef}
+          onHit={(t, ax) => void playTechnique(t, ax)}
+          onDash={handleDash}
+          onLocalMove={handleLocalMove}
+          onGamepadState={(connected, touchHidden) =>
+            setPadState((prev) =>
+              prev.connected === connected && prev.touchHidden === touchHidden
+                ? prev
+                : { connected, touchHidden },
+            )
+          }
+          onUnlock={unlock}
+          onConfirm={() => {
+            if (!isMatch && mode === "lobby") startPractice();
+            else if (m?.phase === "over") {
+              if (mode === "practice") startPractice();
+              else if (room?.host === room?.seat) void startOnline();
+            }
+          }}
+          onPause={() => {
+            if (isMatch) setDialog((d) => (d === "leave" ? null : "leave"));
+          }}
+          onTickPractice={onTickPractice}
+          onMatchEvent={(ev: MatchEvent) => {
+            if (!soundOn.current) return;
+            if (ev.type === "stumble") {
+              sound("stumble");
+              sound("crowdLaugh");
+            } else if (ev.type === "pickup") {
+              sound("pickup");
+            } else if (ev.type === "whiff") {
+              sound("whiff");
+            } else if (ev.type === "rage") {
+              sound("rageReady");
+            }
+          }}
+        />
 
-        <div className="layout">
-          <section
-            ref={arenaPanel}
-            className={"courtpanel panel" + (wide ? " expanded" : "")}
-            aria-label="Sân đấu"
-          >
-            <div className="courthead">
-              <div className="arenatitle">
-                <span className="courticon">
-                  <i />
+        <Controls
+          active={isMatch && m?.phase !== "over"}
+          editing={editingHud}
+          isServe={m?.phase === "serve"}
+          rage={rageVal}
+          rageActive={rageActive}
+          stamina={staminaVal}
+          canJumpSmash={smashReady}
+          backhandHot={bhHot}
+          incomingSmash={incomingSmash}
+          hasNoRacket={hasNoRacket}
+          stumbling={stumbling}
+          dashCooldownRatio={dashCoolRatio}
+          gamepadConnected={padState.connected}
+          hideTouchControls={padState.touchHidden}
+          isOnline={mode === "online"}
+          micMuted={micMuted}
+          speaking={speakingSeats[seat] ?? false}
+          pingMs={pingMs}
+          hud={hudSettings}
+          onToggleMic={() => void toggleMic()}
+          onPttChange={(held) => void handlePtt(held)}
+          onUpdateHud={updateHudSettings}
+          onResetHud={resetHudSettings}
+          onFinishEditHud={() => setEditingHud(false)}
+          onMoveChange={(d) => {
+            joyDirRef.current = d;
+          }}
+          onDash={() => handleDash()}
+          onTechnique={(t) => void playTechnique(t)}
+          onCallout={handleCallout}
+        />
+
+        {isMatch && overlay && (
+          <div className="overlay">
+            <div>
+              <strong>{overlay}</strong>
+              <small>{m?.call}</small>
+              {m?.phase === "over" && (
+                <span>
+                  {m.score[0]} – {m.score[1]}
                 </span>
-                <h2>
-                  {activeTheme === "arena"
-                    ? "Nhà Thi Đấu"
-                    : activeTheme === "rooftop"
-                      ? "Sân Phủi Thượng"
-                      : "Sân Vườn"}
-                </h2>
-              </div>
-              <div className="courttools">
+              )}
+              {m?.phase === "over" && (mode === "practice" || room?.host === room?.seat) && (
                 <button
-                  className="courtleave"
-                  aria-label="Cài đặt"
-                  onClick={openSettings}
+                  type="button"
+                  className="rematch overlayrematch"
+                  onClick={mode === "practice" ? startPractice : startOnline}
                 >
-                  <Settings />
+                  Đấu lại
                 </button>
-                {isMatch && (
-                  <button
-                    className="courtleave"
-                    aria-label="Rời sân"
-                    onClick={() => setDialog("leave")}
-                  >
-                    <LogOut />
-                  </button>
-                )}
-                <span className="status">
-                  {!isMatch ? <Eye /> : <Radio />}
-                  {instruction}
-                </span>
-              </div>
+              )}
             </div>
+          </div>
+        )}
 
-            <div className="playfield" onContextMenu={(e) => e.preventDefault()}>
-              <Arena
-                matchRef={matchRef}
-                theme={activeTheme}
-                format={activeFormat}
-                seat={seat}
-                offset={mode === "online" ? offsetMs : 0}
-                active={isMatch}
-                graphics={hudSettings.graphics}
-                joyDirRef={joyDirRef}
-                speakingSeatsRef={speakingSeatsRef}
-                onHit={(t, ax) => void playTechnique(t, ax)}
-                onDash={handleDash}
-                onLocalMove={handleLocalMove}
-                onGamepadState={(connected, touchHidden) =>
-                  setPadState((prev) =>
-                    prev.connected === connected && prev.touchHidden === touchHidden
-                      ? prev
-                      : { connected, touchHidden },
-                  )
-                }
-                onUnlock={unlock}
-                onConfirm={() => {
-                  if (!isMatch && mode === "lobby") startPractice();
-                  else if (m?.phase === "over") {
-                    if (mode === "practice") startPractice();
-                    else if (room?.host === room?.seat) void startOnline();
-                  }
-                }}
-                onPause={() => {
-                  if (isMatch) setDialog((d) => (d === "leave" ? null : "leave"));
-                }}
-                onTickPractice={onTickPractice}
-                onMatchEvent={(ev: MatchEvent) => {
-                  if (!soundOn.current) return;
-                  if (ev.type === "stumble") {
-                    sound("stumble");
-                    sound("crowdLaugh");
-                  } else if (ev.type === "pickup") {
-                    sound("pickup");
-                  } else if (ev.type === "whiff") {
-                    sound("whiff");
-                  } else if (ev.type === "rage") {
-                    sound("rageReady");
-                  }
-                }}
-              />
+        {isMatch && stateTip && !editingHud && (
+          <div className="hudtip" aria-live="polite">
+            {stateTip}
+          </div>
+        )}
 
-              {!isMatch && !editingHud && canSwitchTheme && (
-                <div className="previewbar">
-                  <div className="themepills" role="group" aria-label="Thể thức đấu">
+        {/* Collapsible Room Popover triggered by top-right "Phòng chơi" button */}
+        {roomOpen && (
+          <div
+            className="popoverbackdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setRoomOpen(false);
+            }}
+          >
+            <div className="roompopover" role="dialog" aria-label="Phòng chơi">
+              <div className="pophead">
+                <b>
+                  {mode === "online"
+                    ? "Phòng Online"
+                    : mode === "practice"
+                      ? "Đang đấu tập"
+                      : "Chọn phòng chơi"}
+                </b>
+                <button
+                  type="button"
+                  className="iconbtn small"
+                  aria-label="Đóng"
+                  onClick={() => setRoomOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {canSwitchTheme && (
+                <div className="popblock">
+                  <div className="segpills fullseg" role="group" aria-label="Thể thức">
                     <button
                       type="button"
                       className={activeFormat === "1v1" ? "on" : ""}
                       onClick={() => void changeFormat("1v1")}
                     >
-                      1v1 Đơn
+                      <User size={13} /> 1v1 Đơn
                     </button>
                     <button
                       type="button"
                       className={activeFormat === "2v2" ? "on" : ""}
                       onClick={() => void changeFormat("2v2")}
                     >
-                      2v2 Đôi
+                      <UsersRound size={13} /> 2v2 Đôi
                     </button>
                   </div>
-                  <div className="themepills" role="group" aria-label="Chọn mặt sân">
+                  <div className="segpills fullseg" role="group" aria-label="Mặt sân">
                     <button
                       type="button"
                       className={activeTheme === "garden" ? "on" : ""}
@@ -1457,260 +1549,78 @@ export default function Game() {
                 </div>
               )}
 
-              <Controls
-                active={isMatch && m?.phase !== "over"}
-                editing={editingHud}
-                isServe={m?.phase === "serve"}
-                rage={rageVal}
-                rageActive={rageActive}
-                stamina={staminaVal}
-                canJumpSmash={smashReady}
-                backhandHot={bhHot}
-                incomingSmash={incomingSmash}
-                hasNoRacket={hasNoRacket}
-                stumbling={stumbling}
-                dashCooldownRatio={dashCoolRatio}
-                gamepadConnected={padState.connected}
-                hideTouchControls={padState.touchHidden}
-                isOnline={mode === "online"}
-                micMuted={micMuted}
-                speaking={speakingSeats[seat] ?? false}
-                pingMs={pingMs}
-                hud={hudSettings}
-                onToggleMic={() => void toggleMic()}
-                onPttChange={(held) => void handlePtt(held)}
-                onUpdateHud={updateHudSettings}
-                onResetHud={resetHudSettings}
-                onFinishEditHud={() => setEditingHud(false)}
-                onMoveChange={(d) => {
-                  joyDirRef.current = d;
-                }}
-                onDash={() => handleDash()}
-                onTechnique={(t) => void playTechnique(t)}
-                onCallout={handleCallout}
-              />
-
-              {isMatch && overlay && (
-                <div className="overlay">
-                  <div>
-                    <strong>{overlay}</strong>
-                    <small>{m?.call}</small>
-                    {m?.phase === "over" && (
-                      <span>
-                        {m.score[0]} – {m.score[1]}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="scorebar">
-              <span className="team lime">
-                <i />
-                ĐỘI LIME
-              </span>
-              <div className="digits">
-                <b>{String(m?.score[0] ?? 0).padStart(2, "0")}</b>
-                <s>:</s>
-                <b>{String(m?.score[1] ?? 0).padStart(2, "0")}</b>
-              </div>
-              <span className="team pink">
-                ĐỘI HỒNG
-                <i />
-              </span>
-              <button
-                className="expandbtn"
-                aria-label={wide ? "Thu nhỏ sân" : "Phóng to sân"}
-                onClick={() => setWide(!wide)}
-              >
-                {wide ? <Minimize2 /> : <Maximize2 />}
-              </button>
-            </div>
-
-            {isMatch && (
-              <div className="matchstatus" aria-live="polite">
-                <span>
-                  <strong>{stateTitle}</strong>
-                  <small>{stateTip}</small>
-                </span>
-                {m?.phase === "over" && (mode === "practice" || room?.host === room?.seat) && (
-                  <button
-                    className="rematch"
-                    onClick={mode === "practice" ? startPractice : startOnline}
-                  >
-                    Đấu lại
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-
-          <aside className="roompanel panel">
-            <div className="roomhero">
-              <div className="roomart">
-                <svg aria-hidden="true" className="racketsIllustration" viewBox="0 0 110 80">
-                  <defs>
-                    <pattern id="racket-mesh" width="4" height="4" patternUnits="userSpaceOnUse">
-                      <path d="M4 0H0v4" stroke="#b7cdc3" strokeWidth=".6" fill="none" />
-                    </pattern>
-                    <g id="racket-frame">
-                      <path d="M0 12v32" stroke="#a8b8a5" strokeWidth="3" />
-                      <path d="M0 32v13" stroke="#d2b185" strokeWidth="5" strokeLinecap="round" />
-                      <ellipse
-                        rx="13"
-                        ry="19"
-                        fill="url(#racket-mesh)"
-                        stroke="currentColor"
-                        strokeWidth="3"
-                      />
-                    </g>
-                  </defs>
-                  <use href="#racket-frame" transform="translate(35 25) rotate(-37)" color="#e5a7b9" />
-                  <use href="#racket-frame" transform="translate(73 24) rotate(37)" color="#c9eb96" />
-                </svg>
-              </div>
-              <div className="kicker">
-                <span /> {mode === "practice" ? "PRACTICE" : "MULTIPLAYER"}
-              </div>
-              <h2>{mode === "online" ? "Phòng của bạn" : mode === "practice" ? "Đấu tập" : "Phòng chơi"}</h2>
-              <p>
-                {mode === "online"
-                  ? "Chia sẻ mã hoặc link để mời bạn bè."
-                  : mode === "practice"
-                    ? "Bạn điều khiển tay vợt Lime 1. Tích Nộ 100% để Smash!"
-                    : "Tạo một trận đánh đôi hoặc vào phòng của bạn bè."}
-              </p>
-            </div>
-
-            <div className="roomcontent">
               {mode === "lobby" ? (
-                <>
-                  <div className="formatbar" role="group" aria-label="Chọn thể thức đấu">
-                    <button
-                      type="button"
-                      className={format === "1v1" ? "on" : ""}
-                      onClick={() => void changeFormat("1v1")}
-                    >
-                      <User /> 1v1 Đơn
-                    </button>
-                    <button
-                      type="button"
-                      className={format === "2v2" ? "on" : ""}
-                      onClick={() => void changeFormat("2v2")}
-                    >
-                      <UsersRound /> 2v2 Đôi
-                    </button>
-                  </div>
+                <div className="popactions">
+                  <button type="button" className="bigbtn primary compact" onClick={startPractice}>
+                    <Play size={16} />
+                    Đấu tập với máy ({format})
+                  </button>
                   <button
-                    className="bigbtn primary"
+                    type="button"
+                    className="bigbtn secondary compact"
                     disabled={busy}
                     onClick={() => {
                       unlock();
                       void enter("create", "");
                     }}
                   >
-                    <Plus />
-                    {busy ? "Đang kết nối…" : "Tạo phòng mới (" + format + ")"}
+                    <Plus size={16} />
+                    {busy ? "Đang tạo phòng…" : `Tạo phòng Online (${format})`}
                   </button>
                   <button
-                    className="bigbtn secondary"
+                    type="button"
+                    className="bigbtn secondary compact"
                     disabled={busy}
                     onClick={() => {
+                      setRoomOpen(false);
                       setError("");
                       setCode("");
                       setDialog("join");
                     }}
                   >
-                    <Hash />
-                    Nhập mã phòng
+                    <Hash size={16} />
+                    Nhập mã phòng bạn bè
                   </button>
-                  <div className="divider">
-                    <span />
-                    hoặc
-                    <span />
-                  </div>
-                  <button className="practicebtn" disabled={busy} onClick={startPractice}>
-                    <span className="boticon">
-                      <Cpu />
-                    </span>
-                    <span>
-                      <b>Đấu tập với máy ({format})</b>
-                      <small>{format === "1v1" ? "Solo 1v1 so tài ngay" : "Đánh đôi 2v2 với bot"}</small>
-                    </span>
-                    <ChevronRight className="chev" />
-                  </button>
-                </>
+                </div>
               ) : mode === "practice" ? (
-                <>
-                  <div className="myplayer">
-                    <span className="portraitIcon">
-                      {activeFormat === "1v1" ? <User /> : <UsersRound />}
-                    </span>
-                    <span>
-                      <b>Lime 1</b>
-                      <small>
-                        {activeFormat === "1v1" ? "Bạn · Đấu đơn 1v1" : "Bạn · Đội Lime (2v2)"}
-                      </small>
-                    </span>
-                  </div>
-                  <p className="playtip">
-                    Dùng cần trái (hoặc WASD) chạy đón cầu trong vòng tròn nhịp. Đầy Nộ 100% và cầu trên
-                    cao để tung Jump Smash!
-                  </p>
-                  {m?.phase === "over" && (
-                    <button className="bigbtn primary" onClick={startPractice}>
-                      <RotateCcw />
-                      Chơi ván mới
-                    </button>
-                  )}
-                  <button className="bigbtn secondary" onClick={() => setDialog("leave")}>
-                    <DoorOpen />
-                    Về sảnh đấu
+                <div className="popactions">
+                  <button type="button" className="bigbtn primary compact" onClick={startPractice}>
+                    <RotateCcw size={16} />
+                    Đấu lại ván mới
                   </button>
-                </>
+                  <button
+                    type="button"
+                    className="bigbtn secondary compact"
+                    onClick={() => {
+                      setRoomOpen(false);
+                      setDialog("leave");
+                    }}
+                  >
+                    <DoorOpen size={16} />
+                    Thoát về xem sân
+                  </button>
+                </div>
               ) : (
                 room && (
-                  <>
+                  <div className="popactions">
                     <div className="roomcode">
                       <span>MÃ PHÒNG</span>
                       <button onClick={() => copy(false)} aria-label={"Sao chép mã " + room.code}>
                         {room.code}
-                        <Copy size={16} />
+                        <Copy size={15} />
                       </button>
                     </div>
-                    <button className="bigbtn secondary compact" onClick={() => copy(true)}>
-                      <LinkIcon />
+                    <button type="button" className="bigbtn secondary compact" onClick={() => copy(true)}>
+                      <LinkIcon size={15} />
                       Sao chép link mời
                     </button>
-                    {room.host === room.seat && (!m || m.phase === "over") && (
-                      <div className="formatbar compactbar" role="group" aria-label="Thể thức phòng">
-                        <button
-                          type="button"
-                          className={activeFormat === "1v1" ? "on" : ""}
-                          onClick={() => void changeFormat("1v1")}
-                        >
-                          <User /> 1v1 Đơn
-                        </button>
-                        <button
-                          type="button"
-                          className={activeFormat === "2v2" ? "on" : ""}
-                          onClick={() => void changeFormat("2v2")}
-                        >
-                          <UsersRound /> 2v2 Đôi
-                        </button>
-                      </div>
-                    )}
                     <div className="rosterhead">
-                      <b>
-                        Tay vợt ({activeFormat})
-                      </b>
+                      <b>Tay vợt ({activeFormat})</b>
                       <div className="rostertools">
                         <button
                           type="button"
                           className={"roommic" + (!micMuted ? " on" : "")}
                           onClick={() => void toggleMic()}
-                          title={micMuted ? "Bật Mic thoại" : "Tắt Mic thoại"}
                         >
                           {micMuted ? <MicOff /> : <Mic />}
                           {micMuted ? "Mic tắt" : "Mic bật"}
@@ -1723,6 +1633,7 @@ export default function Game() {
                     <div className="roster">
                       {visibleSeats.map((i) => {
                         const p = room.players[i];
+                        const profName = room.profiles?.[i]?.name ?? (i < 2 ? "Lime" : "Hồng");
                         const talk = speakingSeats[i] || (i === room.seat && !micMuted && speakingSeats[seat]);
                         const voiceOn = room.voice?.[i] || (i === room.seat && !micMuted);
                         return (
@@ -1736,7 +1647,7 @@ export default function Game() {
                           >
                             <span className="persondot" />
                             <span>
-                              {activeFormat === "1v1" ? (i < 2 ? "Lime" : "Hồng") : names[i]}
+                              {profName}
                               {p && i === room.seat ? " · Bạn" : ""}
                             </span>
                             {p ? (
@@ -1755,11 +1666,12 @@ export default function Game() {
                     {(!m || m.phase === "over") &&
                       (room.host === room.seat ? (
                         <button
+                          type="button"
                           className="bigbtn primary compact"
                           disabled={busy || !roomFull}
                           onClick={startOnline}
                         >
-                          <Gamepad2 />
+                          <Gamepad2 size={16} />
                           {m
                             ? "Đấu lại"
                             : roomFull
@@ -1773,68 +1685,29 @@ export default function Game() {
                             : "Đang chờ đủ " + visibleSeats.length + " tay vợt."}
                         </p>
                       ))}
-                    <button className="textbtn" onClick={() => setDialog("leave")}>
-                      <DoorOpen size={16} />
+                    <button
+                      type="button"
+                      className="textbtn"
+                      onClick={() => {
+                        setRoomOpen(false);
+                        setDialog("leave");
+                      }}
+                    >
+                      <DoorOpen size={15} />
                       Rời phòng
                     </button>
-                  </>
+                  </div>
                 )
               )}
+
               {error && dialog !== "join" && (
                 <p className="err" role="alert">
                   {error}
                 </p>
               )}
             </div>
-
-            {mode === "lobby" && (
-              <div className="setpoint">
-                <Flag />
-                <span>
-                  <b>Điểm quyết định</b>
-                  <small>Hòa 20–20, thắng pha kế là thắng ván.</small>
-                </span>
-              </div>
-            )}
-          </aside>
-        </div>
-
-        <section className="guides">
-          <div className="sectionheading">
-            <div>
-              <Gamepad2 />
-              <h2>Điều khiển 2.5D & Tay cầm</h2>
-            </div>
-            <button onClick={openHelp}>
-              Luật chơi <ChevronRight size={14} />
-            </button>
           </div>
-          <div className="moves">
-            {techniques.map((t, i) => (
-              <div key={t.name} className={"movecard move" + i}>
-                <span className="guideicon">
-                  <t.icon />
-                </span>
-                <div>
-                  <h3>{t.name}</h3>
-                  <p>{t.action}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <footer>
-          <span className="footbrand">
-            CẦU <i>LOZ</i>
-          </span>
-          <span>Cầu loz · Badminton Club 2.5D</span>
-          <div className="footlines">
-            <i />
-            <i />
-            <i />
-          </div>
-        </footer>
+        )}
       </div>
 
       {hint && (
@@ -1888,45 +1761,121 @@ export default function Game() {
         </Dialog>
       )}
 
-      {dialog === "help" && (
-        <Dialog title="Hướng dẫn chơi 2.5D" close={() => setDialog(null)}>
-          <div className="helpintro">
-            <Trophy />
-            <p>
-              Mỗi pha cầu được <b>1 điểm</b>. Đội đầu tiên đạt <b>21 điểm</b> thắng ván. Khi hòa{" "}
-              <b>20–20</b>, pha kế tiếp quyết định thắng thua.
-            </p>
-          </div>
-          <p>
-            Dùng <b>cần trái</b> để di chuyển và chọn hướng đánh trái/phải. Bấm <b>Lướt</b> để xoạc chân cứu
-            cầu xa tầm. Canh đúng vòng tròn nhịp dưới bóng cầu để tích nhiều <b>Nộ</b> nhất.
-          </p>
-          <p>
-            <b>Tay cầm (Gamepad):</b> Cắm hoặc kết nối tay cầm Bluetooth trên điện thoại/PC là chơi được ngay (Cần trái di chuyển, LB/LT Lướt, A Phông, X Bỏ nhỏ, B/RB Ve trái, Y/RT Nộ Smash).
-          </p>
-          <div className="helpmoves">
-            {techniques.map((t, i) => (
-              <div key={i}>
-                <span className="guideicon">
-                  <t.icon />
-                </span>
-                <span>
-                  <b>
-                    {t.name} · {t.action}
-                  </b>
-                  <small>{t.text}</small>
-                </span>
+      {dialog === "wardrobe" && (
+        <Dialog title="Tủ đồ & Nhân vật" close={() => setDialog(null)}>
+          <div className="wardrobewrap">
+            <div className="wardrobetop">
+              <WardrobePreview profile={profile} />
+              <div className="wardrobename">
+                <label htmlFor="player-name-input">Tên hiển thị trên sân</label>
+                <input
+                  id="player-name-input"
+                  className="nameinput"
+                  maxLength={14}
+                  placeholder="Tên của bạn"
+                  value={profile.name}
+                  onChange={(e) => updateProfile({ ...profile, name: e.target.value })}
+                />
+                <small>Đồng bộ trực tiếp với mọi người trong phòng đấu.</small>
               </div>
-            ))}
+            </div>
+
+            <div className="wardroberow">
+              <b>Kiểu áo</b>
+              <div className="chiplist">
+                {SHIRT_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={profile.shirtStyle === s.id ? "on" : ""}
+                    onClick={() => updateProfile({ ...profile, shirtStyle: s.id })}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              {profile.shirtStyle !== "shirtless" && (
+                <div className="swatches">
+                  {SHIRT_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={"Màu áo " + c}
+                      className={"swatch" + (profile.shirtColor === c ? " on" : "")}
+                      style={{ background: c }}
+                      onClick={() => updateProfile({ ...profile, shirtColor: c })}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="wardroberow">
+              <b>Kiểu quần / váy</b>
+              <div className="chiplist">
+                {BOTTOM_STYLES.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    className={profile.bottomStyle === b.id ? "on" : ""}
+                    onClick={() => updateProfile({ ...profile, bottomStyle: b.id })}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+              <div className="swatches">
+                {BOTTOM_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={"Màu quần " + c}
+                    className={"swatch" + (profile.bottomColor === c ? " on" : "")}
+                    style={{ background: c }}
+                    onClick={() => updateProfile({ ...profile, bottomColor: c })}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="wardroberow">
+              <b>Giày / Dép</b>
+              <div className="chiplist">
+                {FOOTWEAR_OPTIONS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={profile.footwear === f.id ? "on" : ""}
+                    onClick={() => updateProfile({ ...profile, footwear: f.id })}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="wardroberow">
+              <b>Vợt cầu lông</b>
+              <div className="chiplist">
+                {RACKET_OPTIONS.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={profile.racket === r.id ? "on" : ""}
+                    onClick={() => updateProfile({ ...profile, racket: r.id })}
+                  >
+                    <i className="racketdot" style={{ background: r.frame }} />
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button type="button" className="bigbtn primary compact" onClick={() => setDialog(null)}>
+              <Check size={16} />
+              Lưu & Đóng
+            </button>
           </div>
-          <small className="keynote">
-            <Keyboard size={17} />
-            Bàn phím PC: WASD / Mũi tên di chuyển · Shift/Space Lướt · J/K/L/U (1/2/3/4) đánh cầu.
-          </small>
-          <button className="bigbtn primary" onClick={() => setDialog(null)}>
-            <Check />
-            Đã hiểu
-          </button>
         </Dialog>
       )}
 
@@ -1937,7 +1886,7 @@ export default function Game() {
         >
           <p>
             {mode === "practice"
-              ? "Ván tập hiện tại sẽ kết thúc khi bạn về sảnh."
+              ? "Ván tập hiện tại sẽ kết thúc."
               : "Nếu trận đang diễn ra, máy sẽ đánh thay vị trí của bạn."}
           </p>
           <button className="bigbtn primary" onClick={() => setDialog(null)}>
@@ -1945,159 +1894,221 @@ export default function Game() {
           </button>
           <button className="bigbtn secondary" disabled={busy} onClick={leave}>
             <DoorOpen />
-            Về sảnh đấu
+            Thoát về sân chính
           </button>
         </Dialog>
       )}
 
       {dialog === "settings" && (
-        <Dialog title="Cài đặt" close={() => setDialog(null)}>
-          <div className="settingsform">
-            <div className="settingrow">
-              <span>
-                <b>Âm thanh trận đấu</b>
-                <small>Tiếng vợt cầu, còi và khán giả</small>
-              </span>
-              <button
-                type="button"
-                className={"togglepill" + (enabled ? " on" : "")}
-                onClick={toggleSound}
-              >
-                {enabled ? "Đang bật" : "Đang tắt"}
-              </button>
-            </div>
-
-            <div className="settingrow">
-              <span>
-                <b>Nghe Voice Chat</b>
-                <small>Âm lượng thoại từ bạn bè trong phòng</small>
-              </span>
-              <button
-                type="button"
-                className={"togglepill" + (!voiceDeafened ? " on" : "")}
-                onClick={toggleVoiceDeafen}
-              >
-                {voiceDeafened ? "Đang tắt" : "Đang bật"}
-              </button>
-            </div>
-
-            <div className="settingrow">
-              <span>
-                <b>Chế độ Micro</b>
-                <small>Phím PC: M (Bật/Tắt) · V (Giữ nói)</small>
-              </span>
-              <div className="segpills">
-                <button
-                  type="button"
-                  className={!hudSettings.ptt ? "on" : ""}
-                  onClick={() => updateHudSettings({ ...hudSettings, ptt: false })}
-                >
-                  Bật/Tắt
-                </button>
-                <button
-                  type="button"
-                  className={hudSettings.ptt ? "on" : ""}
-                  onClick={() => {
-                    if (!micMuted) void handlePtt(false);
-                    updateHudSettings({ ...hudSettings, ptt: true });
-                  }}
-                >
-                  Giữ nói
-                </button>
-              </div>
-            </div>
-
-            <div className="settingrow">
-              <span>
-                <b>Thuận tay trái</b>
-                <small>Đổi bên Cần trái &amp; cụm Nút đánh</small>
-              </span>
-              <button
-                type="button"
-                className={"togglepill" + (hudSettings.leftHanded ? " on" : "")}
-                onClick={() =>
-                  updateHudSettings({ ...hudSettings, leftHanded: !hudSettings.leftHanded })
-                }
-              >
-                {hudSettings.leftHanded ? "Đã đảo" : "Mặc định"}
-              </button>
-            </div>
-
-            <div className="settingrow">
-              <span>
-                <b>Đồ họa sân đấu</b>
-                <small>Siêu mượt (khuyên dùng cho điện thoại)</small>
-              </span>
-              <div className="segpills">
-                <button
-                  type="button"
-                  className={hudSettings.graphics !== "sharp" ? "on" : ""}
-                  onClick={() => updateHudSettings({ ...hudSettings, graphics: "smooth" })}
-                >
-                  Siêu mượt
-                </button>
-                <button
-                  type="button"
-                  className={hudSettings.graphics === "sharp" ? "on" : ""}
-                  onClick={() => updateHudSettings({ ...hudSettings, graphics: "sharp" })}
-                >
-                  Sắc nét
-                </button>
-              </div>
-            </div>
-
-            <label className="slidersetting">
-              <span>
-                <b>Kích thước nút</b>
-                <small>{Math.round(hudSettings.scale * 100)}%</small>
-              </span>
-              <input
-                type="range"
-                min={75}
-                max={130}
-                step={5}
-                value={Math.round(hudSettings.scale * 100)}
-                onChange={(e) =>
-                  updateHudSettings({ ...hudSettings, scale: Number(e.target.value) / 100 })
-                }
-              />
-            </label>
-
-            <label className="slidersetting">
-              <span>
-                <b>Độ mờ nút điều khiển</b>
-                <small>{Math.round(hudSettings.opacity * 100)}%</small>
-              </span>
-              <input
-                type="range"
-                min={45}
-                max={100}
-                step={5}
-                value={Math.round(hudSettings.opacity * 100)}
-                onChange={(e) =>
-                  updateHudSettings({ ...hudSettings, opacity: Number(e.target.value) / 100 })
-                }
-              />
-            </label>
-
+        <Dialog title="Cài đặt & Hướng dẫn" close={() => setDialog(null)}>
+          <div className="segpills fullseg" role="tablist">
             <button
               type="button"
-              className="bigbtn primary"
-              onClick={() => {
-                setDialog(null);
-                setEditingHud(true);
-                arenaPanel.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-              }}
+              role="tab"
+              aria-selected={settingsTab === "controls"}
+              className={settingsTab === "controls" ? "on" : ""}
+              onClick={() => setSettingsTab("controls")}
             >
-              <Move />
-              Tùy chỉnh vị trí nút trên sân
+              <Settings size={14} /> Điều khiển & Đồ họa
             </button>
-
-            <button type="button" className="bigbtn secondary" onClick={resetHudSettings}>
-              <RotateCcw />
-              Đặt lại mặc định
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsTab === "guide"}
+              className={settingsTab === "guide" ? "on" : ""}
+              onClick={() => setSettingsTab("guide")}
+            >
+              <BookOpen size={14} /> Hướng dẫn chơi
             </button>
           </div>
+
+          {settingsTab === "controls" ? (
+            <div className="settingsform">
+              <div className="settingrow">
+                <span>
+                  <b>Âm thanh trận đấu</b>
+                  <small>Tiếng vợt cầu, còi và khán giả</small>
+                </span>
+                <button
+                  type="button"
+                  className={"togglepill" + (enabled ? " on" : "")}
+                  onClick={toggleSound}
+                >
+                  {enabled ? "Đang bật" : "Đang tắt"}
+                </button>
+              </div>
+
+              <div className="settingrow">
+                <span>
+                  <b>Nghe Voice Chat</b>
+                  <small>Âm lượng thoại từ bạn bè trong phòng</small>
+                </span>
+                <button
+                  type="button"
+                  className={"togglepill" + (!voiceDeafened ? " on" : "")}
+                  onClick={toggleVoiceDeafen}
+                >
+                  {voiceDeafened ? "Đang tắt" : "Đang bật"}
+                </button>
+              </div>
+
+              <div className="settingrow">
+                <span>
+                  <b>Chế độ Micro</b>
+                  <small>Phím PC: M (Bật/Tắt) · V (Giữ nói)</small>
+                </span>
+                <div className="segpills">
+                  <button
+                    type="button"
+                    className={!hudSettings.ptt ? "on" : ""}
+                    onClick={() => updateHudSettings({ ...hudSettings, ptt: false })}
+                  >
+                    Bật/Tắt
+                  </button>
+                  <button
+                    type="button"
+                    className={hudSettings.ptt ? "on" : ""}
+                    onClick={() => {
+                      if (!micMuted) void handlePtt(false);
+                      updateHudSettings({ ...hudSettings, ptt: true });
+                    }}
+                  >
+                    Giữ nói
+                  </button>
+                </div>
+              </div>
+
+              <div className="settingrow">
+                <span>
+                  <b>Thuận tay trái</b>
+                  <small>Đổi bên Cần trái &amp; cụm Nút đánh</small>
+                </span>
+                <button
+                  type="button"
+                  className={"togglepill" + (hudSettings.leftHanded ? " on" : "")}
+                  onClick={() =>
+                    updateHudSettings({ ...hudSettings, leftHanded: !hudSettings.leftHanded })
+                  }
+                >
+                  {hudSettings.leftHanded ? "Đã đảo" : "Mặc định"}
+                </button>
+              </div>
+
+              <div className="settingrow">
+                <span>
+                  <b>Đồ họa sân đấu</b>
+                  <small>Siêu mượt (khuyên dùng cho điện thoại)</small>
+                </span>
+                <div className="segpills">
+                  <button
+                    type="button"
+                    className={hudSettings.graphics !== "sharp" ? "on" : ""}
+                    onClick={() => updateHudSettings({ ...hudSettings, graphics: "smooth" })}
+                  >
+                    Siêu mượt
+                  </button>
+                  <button
+                    type="button"
+                    className={hudSettings.graphics === "sharp" ? "on" : ""}
+                    onClick={() => updateHudSettings({ ...hudSettings, graphics: "sharp" })}
+                  >
+                    Sắc nét
+                  </button>
+                </div>
+              </div>
+
+              <label className="slidersetting">
+                <span>
+                  <b>Kích thước nút</b>
+                  <small>{Math.round(hudSettings.scale * 100)}%</small>
+                </span>
+                <input
+                  type="range"
+                  min={75}
+                  max={130}
+                  step={5}
+                  value={Math.round(hudSettings.scale * 100)}
+                  onChange={(e) =>
+                    updateHudSettings({ ...hudSettings, scale: Number(e.target.value) / 100 })
+                  }
+                />
+              </label>
+
+              <label className="slidersetting">
+                <span>
+                  <b>Độ mờ nút điều khiển</b>
+                  <small>{Math.round(hudSettings.opacity * 100)}%</small>
+                </span>
+                <input
+                  type="range"
+                  min={45}
+                  max={100}
+                  step={5}
+                  value={Math.round(hudSettings.opacity * 100)}
+                  onChange={(e) =>
+                    updateHudSettings({ ...hudSettings, opacity: Number(e.target.value) / 100 })
+                  }
+                />
+              </label>
+
+              <button
+                type="button"
+                className="bigbtn primary"
+                onClick={() => {
+                  setDialog(null);
+                  setEditingHud(true);
+                }}
+              >
+                <Move />
+                Tùy chỉnh vị trí nút trên sân
+              </button>
+
+              <button type="button" className="bigbtn secondary" onClick={resetHudSettings}>
+                <RotateCcw />
+                Đặt lại vị trí mặc định
+              </button>
+            </div>
+          ) : (
+            <div className="guidewrap">
+              <div className="helpintro">
+                <Trophy />
+                <p>
+                  Mỗi pha cầu được <b>1 điểm</b>. Đội đầu tiên đạt <b>21 điểm</b> thắng ván. Khi hòa{" "}
+                  <b>20–20</b>, pha kế tiếp quyết định thắng thua.
+                </p>
+              </div>
+              <p>
+                Dùng <b>cần trái</b> để di chuyển và chọn hướng đánh trái/phải. Bấm <b>Lướt</b> để xoạc chân cứu
+                cầu xa tầm. Canh đúng vòng tròn nhịp dưới bóng cầu để tích nhiều <b>Nộ</b> nhất.
+              </p>
+              <div className="helpmoves">
+                {techniques.map((t, i) => (
+                  <div key={i}>
+                    <span className="guideicon">
+                      <t.icon />
+                    </span>
+                    <span>
+                      <b>
+                        {t.name} · {t.action}
+                      </b>
+                      <small>{t.text}</small>
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p>
+                <b>Tay cầm (Gamepad):</b> Cần trái di chuyển · LB/LT Lướt · A Phông · X Bỏ nhỏ · B/RB Ve cầu · Y/RT Nộ Smash.
+              </p>
+              <small className="keynote">
+                <Keyboard size={17} />
+                Phím PC: WASD/Mũi tên di chuyển · Shift/Space Lướt · J/K/L/U đánh cầu · M/V Voice.
+              </small>
+              <button className="bigbtn primary" onClick={() => setDialog(null)}>
+                <Check />
+                Đã hiểu
+              </button>
+            </div>
+          )}
         </Dialog>
       )}
     </main>

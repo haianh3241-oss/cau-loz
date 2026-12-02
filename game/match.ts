@@ -1,3 +1,71 @@
+export type ShirtStyle = "club" | "polo" | "tank" | "sleeveless" | "shirtless";
+export type BottomStyle = "shorts" | "stripe" | "jogger" | "skirt";
+export type FootwearStyle =
+  | "pro_red"
+  | "pro_neon"
+  | "pro_blue"
+  | "honeycomb"
+  | "flipflop"
+  | "barefoot";
+export type RacketStyle = "classic" | "carbon_red" | "gold" | "cyan" | "purple" | "sakura";
+
+export type PlayerProfile = {
+  name: string;
+  shirtStyle: ShirtStyle;
+  shirtColor: string;
+  bottomStyle: BottomStyle;
+  bottomColor: string;
+  footwear: FootwearStyle;
+  racket: RacketStyle;
+};
+
+export const DEFAULT_PROFILES: PlayerProfile[] = [
+  {
+    name: "Bạn",
+    shirtStyle: "club",
+    shirtColor: "#9cd467",
+    bottomStyle: "shorts",
+    bottomColor: "#2e3f47",
+    footwear: "pro_neon",
+    racket: "classic",
+  },
+  {
+    name: "Lâm",
+    shirtStyle: "tank",
+    shirtColor: "#4fa8e8",
+    bottomStyle: "stripe",
+    bottomColor: "#1f2428",
+    footwear: "honeycomb",
+    racket: "cyan",
+  },
+  {
+    name: "Minh",
+    shirtStyle: "polo",
+    shirtColor: "#f1959b",
+    bottomStyle: "shorts",
+    bottomColor: "#2e3f47",
+    footwear: "pro_red",
+    racket: "sakura",
+  },
+  {
+    name: "Hà",
+    shirtStyle: "sleeveless",
+    shirtColor: "#f4b942",
+    bottomStyle: "skirt",
+    bottomColor: "#eae6dc",
+    footwear: "pro_blue",
+    racket: "gold",
+  },
+];
+
+export function defaultProfileForSeat(seat: number, isBot = false): PlayerProfile {
+  const base = DEFAULT_PROFILES[seat % 4] ?? DEFAULT_PROFILES[0];
+  return {
+    ...base,
+    name: isBot ? (seat === 0 ? "Bot" : `Bot ${base.name}`) : seat === 0 ? "Bạn" : `Tay vợt ${seat + 1}`,
+  };
+}
+
 export type Point = { x: number; y: number };
 export type Technique = "clear" | "drop" | "backhand" | "smash";
 export type Shot = Technique | "drive" | "jump_smash" | "block" | "serve";
@@ -83,6 +151,7 @@ export type Match = {
   rally: number;
   flight: Flight | null;
   players: PlayerState[];
+  profiles?: PlayerProfile[];
   queued: (QueuedAction | null)[];
   pointTo: number;
   call: string;
@@ -158,6 +227,7 @@ export function newMatch(
   now: number,
   theme: CourtTheme = "garden",
   format: MatchFormat = "2v2",
+  profiles?: PlayerProfile[],
 ): Match {
   const m: Match = {
     version: 3,
@@ -172,6 +242,10 @@ export function newMatch(
     rally: 0,
     flight: null,
     players: [],
+    profiles:
+      profiles && profiles.length === 4
+        ? profiles.map((p) => ({ ...p }))
+        : [0, 1, 2, 3].map((i) => defaultProfileForSeat(i, i > 0)),
     queued: [null, null, null, null],
     pointTo: -1,
     call: "",

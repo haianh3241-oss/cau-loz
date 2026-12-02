@@ -40,8 +40,9 @@ export function createCamera(
   const parallaxX = 0;
   const camY = -5.85;
   const camZ = 4.68;
-  const focal = Math.min(w * 1.14, h * 0.72);
-  const centerY = h * 0.49 + shakeY;
+  const landscapeShort = h < 520 && w > h * 1.2;
+  const focal = landscapeShort ? Math.min(w * 0.94, h * 0.76) : Math.min(w * 1.14, h * 0.72);
+  const centerY = (landscapeShort ? h * 0.53 : h * 0.49) + shakeY;
   const horizonY = centerY - (sinPitch / cosPitch) * focal;
   const baseW = Math.min(w * 0.96, h * 0.68);
   const courtH = h * 0.44;

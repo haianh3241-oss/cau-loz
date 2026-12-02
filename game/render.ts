@@ -19,6 +19,12 @@ import {
   type Point,
 } from "./match";
 import {
+  defaultProfileForSeat,
+  getFootwearMeta,
+  getRacketMeta,
+  type PlayerProfile,
+} from "./profile";
+import {
   courtQuad,
   createCamera,
   depthScale,
@@ -1155,19 +1161,27 @@ function drawLayer2Dynamic(
   }
 }
 
-function drawRacket(g: G, x: number, y: number, angle: number, color: string) {
+function drawRacket(
+  g: G,
+  x: number,
+  y: number,
+  angle: number,
+  color: string,
+  gripColor = "#efd1a1",
+) {
   const { head, strings } = getRacketPaths();
   g.save();
   g.translate(x, y);
   g.rotate(angle);
-  line(g, [0, 1, 0, -18], "#345257", 2);
-  line(g, [0, 0, 0, -5], "#efd1a1", 3.5);
+  line(g, [0, 1, 0, -18], "#24373a", 2.6);
+  line(g, [0, 1, 0, -18], "#4a666b", 1.5);
+  line(g, [0, 0, 0, -5.5], gripColor, 3.8);
   g.fillStyle = "#dce9df57";
   g.fill(head);
   g.strokeStyle = "#e6eee4aa";
   g.lineWidth = 0.6;
   g.stroke(strings);
-  g.lineWidth = 2;
+  g.lineWidth = 2.3;
   g.strokeStyle = color;
   g.stroke(head);
   g.restore();
@@ -1210,6 +1224,22 @@ function drawDroppedRacket(g: G, cam: Camera25D, pState: PlayerState, seat: numb
   g.restore();
 }
 
+function drawOutlinedShape(
+  g: G,
+  pathStr: string,
+  fill: string | CanvasGradient,
+  outline = "#17201e",
+  outlineWidth = 2.2,
+) {
+  const p = getPath(pathStr);
+  g.lineJoin = "round";
+  g.strokeStyle = outline;
+  g.lineWidth = outlineWidth;
+  g.stroke(p);
+  g.fillStyle = fill;
+  g.fill(p);
+}
+
 function drawAthlete(
   g: G,
   i: number,
@@ -1218,6 +1248,7 @@ function drawAthlete(
   front: boolean,
   clock: number,
   running: boolean,
+  velLocal: Point,
   swing: number,
   swingType: string,
   dashing: boolean,
@@ -1230,52 +1261,106 @@ function drawAthlete(
   serving: boolean,
   rooftop: boolean,
   speaking: boolean,
+  profile: PlayerProfile,
   callout?: string,
 ) {
   const lime = i < 2;
-  const base = lime ? "#9cd467" : "#f1959b";
-  const light = lime ? "#d4f993" : "#ffc4b5";
-  const dark = lime ? "#528b51" : "#b66275";
-  const skin = ["#dfaa7f", "#b97e5e", "#e4ae84", "#bd8a69"][i];
-  const shade = ["#b7815e", "#905f49", "#b47b59", "#986c51"][i];
-  const hair = ["#403438", "#302d34", "#694334", "#302b35"][i];
+  const teamCol = lime ? "#b8f26b" : "#f596c7";
+  const base = profile.shirtColor || (lime ? "#9cd467" : "#f1959b");
+  const skin = ["#dfaa7f", "#b97e5e", "#e4ae84", "#bd8a69"][i % 4];
+  const shade = ["#b7815e", "#905f49", "#b47b59", "#986c51"][i % 4];
+  const hair = ["#382d31", "#2c2830", "#613d2f", "#2b2630"][i % 4];
+  const outline = "#161f1d";
 
+  const speed = Math.hypot(velLocal.x, velLocal.y);
+  const isMoving = running && speed > 0.035;
   const dir = front ? -1 : 1;
-  const s = groundPt.scale * 1.12;
+  // Boost far-side minimum scale slightly so opponents across the net are crystal clear
+  const s = Math.max(0.74, groundPt.scale) * 1.14;
+
+  const fwMeta = getFootwearMeta(profile.footwear);
+  const rkMeta = getRacketMeta(profile.racket);
 
   g.save();
   g.translate(groundPt.x, groundPt.y);
   g.scale(s, s);
 
   const shadowShrink = clamp(1 - jumpPx / 120, 0.55, 1);
-  oval(g, 2, 1, 16.5 * shadowShrink, 5.2 * shadowShrink, "#164c4355");
+  oval(g, 2, 1.5, 17 * shadowShrink, 5.5 * shadowShrink, "#12342c66");
 
-  // Rage aura or Own player ring
+  // Subtle dust puffs trailing behind fast movement or dash
+  if ((isMoving && speed > 0.17) || dashing) {
+    const ux = speed > 0.01 ? -velLocal.x / speed : 0;
+    const uy = speed > 0.01 ? -velLocal.y / speed : 1;
+    const pPhase = (clock * 9 + i) % 1;
+    oval(
+      g,
+      ux * (10 + pPhase * 12),
+      uy * (4 + pPhase * 5) - pPhase * 3,
+      3.5 * (1 - pPhase * 0.5),
+      2 * (1 - pPhase * 0.5),
+      rooftop ? "#d8c8be66" : "#dcebd566",
+    );
+    oval(
+      g,
+      ux * (16 + pPhase * 9) + 3,
+      uy * (6 + pPhase * 4) - 2,
+      2.4 * (1 - pPhase * 0.5),
+      1.5 * (1 - pPhase * 0.5),
+      rooftop ? "#d8c8be44" : "#dcebd544",
+    );
+  }
+
+  // Team ring / Rage aura
   if (rageActive || rage >= 100) {
     const pulse = 1 + 0.1 * Math.sin(clock * 9 + i);
     g.beginPath();
-    g.ellipse(0, 0, 21 * pulse, 7.2 * pulse, 0, 0, Math.PI * 2);
+    g.ellipse(0, 0, 21.5 * pulse, 7.5 * pulse, 0, 0, Math.PI * 2);
     g.strokeStyle = "#ffd66b";
-    g.lineWidth = 2.4;
+    g.lineWidth = 2.6;
     g.stroke();
   } else if (own) {
     g.beginPath();
-    g.ellipse(0, 0, 17.8, 6, 0, 0, Math.PI * 2);
+    g.ellipse(0, 0, 18.2, 6.4, 0, 0, Math.PI * 2);
     g.strokeStyle = "#eef9aa";
-    g.lineWidth = 1.8;
+    g.lineWidth = 2;
     g.stroke();
+  } else {
+    g.beginPath();
+    g.ellipse(0, 0, 16, 5.4, 0, 0, Math.PI * 2);
+    g.strokeStyle = lime ? "#b8f26b66" : "#f596c766";
+    g.lineWidth = 1.4;
+    g.stroke();
+  }
+
+  // Direction indicator chevron under own foot ring while running
+  if (own && isMoving) {
+    const ang = Math.atan2(velLocal.y * 0.55, velLocal.x);
+    const px = Math.cos(ang) * 21;
+    const py = Math.sin(ang) * 8.5;
+    g.save();
+    g.translate(px, py);
+    g.rotate(ang);
+    g.fillStyle = "#eef9aa";
+    g.beginPath();
+    g.moveTo(4.5, 0);
+    g.lineTo(-2, -3);
+    g.lineTo(-2, 3);
+    g.closePath();
+    g.fill();
+    g.restore();
   }
 
   // Own player compact stamina bar right below ring
   if (own) {
     const stPct = clamp(stamina / 100, 0, 1);
-    g.fillStyle = "#0e1915cc";
+    g.fillStyle = "#0e1915d8";
     g.beginPath();
-    g.roundRect(-14, 7.5, 28, 3.6, 2);
+    g.roundRect(-14, 8, 28, 3.8, 2);
     g.fill();
     g.fillStyle = rageActive ? "#ffd66b" : stPct <= 0.18 ? "#ff7979" : "#67e8c3";
     g.beginPath();
-    g.roundRect(-13.5, 8, 27 * stPct, 2.6, 1.5);
+    g.roundRect(-13.5, 8.5, 27 * stPct, 2.8, 1.5);
     g.fill();
   }
 
@@ -1284,10 +1369,11 @@ function drawAthlete(
     g.save();
     g.translate(0, -6);
     g.rotate(dir * 1.25);
-    oval(g, -6, 0, 12, 6, rooftop && (i === 0 || i === 3) ? skin : base);
-    shape(g, "M-12-4Q-18-5-22 2L-16 6Z", lime ? "#78b84c" : "#d97581");
-    oval(g, 7, -1, 8, 7.5, skin);
-    // Spinning dizzy stars
+    oval(g, -6, 0, 12.6, 6.6, outline);
+    oval(g, -6, 0, 11.4, 5.6, profile.shirtStyle === "shirtless" ? skin : base);
+    shape(g, "M-12-4Q-18-5-22 2L-16 6Z", profile.bottomColor || "#324851");
+    oval(g, 7, -1, 8.8, 8.2, outline);
+    oval(g, 7, -1, 7.6, 7, skin);
     for (let k = 0; k < 3; k++) {
       const a = clock * 7 + (k * Math.PI * 2) / 3;
       oval(g, 7 + Math.cos(a) * 10, -10 + Math.sin(a) * 4, 2, 2, "#ffe169");
@@ -1298,108 +1384,154 @@ function drawAthlete(
   }
 
   if (dashing) {
-    line(g, [-16, -2, -26, 2], "#e6f8c880", 1.6);
-    line(g, [14, -4, 24, 0], "#e6f8c880", 1.6);
+    line(g, [-16, -3, -29, 1], "#e6f8c8a0", 2);
+    line(g, [14, -5, 27, -1], "#e6f8c8a0", 2);
   }
 
   g.translate(0, -jumpPx / s);
-  if (dashing) g.rotate(dir * 0.14);
+  const leanAngle = (isMoving ? clamp(velLocal.x * 0.28, -0.18, 0.18) : 0) + (dashing ? dir * 0.14 : 0);
 
-  const t = clock * (running ? 11 : 1.7) + i;
-  const leg = Math.sin(t) * (running ? 1 : 0.18);
-  const gradient = g.createLinearGradient(-10, 0, 12, 17);
-  gradient.addColorStop(0, light);
-  gradient.addColorStop(0.45, base);
-  gradient.addColorStop(1, dark);
+  const strideFreq = dashing ? 17 : isMoving ? clamp(10 + speed * 11, 11, 16) : 1.7;
+  const t = clock * strideFreq + i;
+  const strideAmp = jumpPx > 4 ? 0.25 : dashing ? 1.3 : isMoving ? clamp(0.65 + speed * 1.1, 0.7, 1.25) : 0.16;
+  const leg = Math.sin(t) * strideAmp;
+  const bounce = isMoving ? Math.abs(Math.sin(t)) * 2.4 : Math.abs(leg) * 1.1;
 
-  // Legs + Footwear (Rooftop: flip-flops / bare feet; Court: athletic socks & shoes)
+  // Dynamic Legs with Knee-Lift + Crisp Outlines & Custom Footwear
   for (const k of [-1, 1]) {
-    const x = 6 * k + (jumpPx > 4 ? k * 2 : leg * 2.8);
-    const y = jumpPx > 4 ? -4 : dashing ? k * 3.5 : leg * k * 3;
-    line(g, [k * 6, -15, x, -7, x + k, y - 1], shade, 6.5);
-    line(g, [k * 6 - 1, -14, x - 1, -7, x + k - 1, y - 1], skin, 4.3);
-    if (rooftop) {
-      // Barefoot / flip-flop (dép tổ ong / dép lê)
+    const phaseK = k === -1 ? t : t + Math.PI;
+    const stepX = Math.sin(phaseK) * (isMoving ? 4.4 : 0.9);
+    const liftY = jumpPx > 4 ? 3.5 : Math.max(0, Math.cos(phaseK)) * (isMoving ? 5.2 : 0.4);
+    const footX = 6.2 * k + stepX * (front ? -0.7 : 0.7);
+    const footY = -liftY + (dashing ? k * 2.5 : 0);
+    const kneeX = 6 * k + stepX * 0.45;
+    const kneeY = -8.5 - liftY * 0.45;
+
+    // Dark outline pass -> shade -> skin highlight
+    line(g, [k * 5.8, -16, kneeX, kneeY, footX, footY - 1.5], outline, 8.4);
+    line(g, [k * 5.8, -16, kneeX, kneeY, footX, footY - 1.5], shade, 6.2);
+    line(g, [k * 5.8 - 0.8, -15, kneeX - 0.8, kneeY, footX - 0.8, footY - 1.5], skin, 4.1);
+
+    if (fwMeta.kind === "barefoot") {
+      oval(g, footX, footY + 0.5, 4.1, 5.4, outline);
+      oval(g, footX, footY + 0.5, 3.2, 4.5, skin);
+    } else if (fwMeta.kind === "honeycomb") {
       g.save();
-      g.translate(x + k, y + 1);
-      g.rotate(k * 0.16 + leg * 0.12);
-      if (i % 2 === 0) {
-        oval(g, 0, 0.2, 3.6, 5.1, i === 0 ? "#e6e0c8" : "#6495a6");
-        oval(g, 0, -0.5, 2.7, 3.3, skin);
-        line(g, [-2.2, -1, 0, -3.2, 2.2, -1], "#36464f", 1.2);
-      } else {
-        oval(g, 0, 0, 3.2, 4.6, skin);
-      }
+      g.translate(footX, footY + 0.8);
+      g.rotate(k * 0.14 + stepX * 0.05);
+      oval(g, 0, 0, 4.7, 6.1, outline);
+      oval(g, 0, 0, 3.8, 5.2, fwMeta.base);
+      oval(g, 0, -0.5, 2.5, 3.1, skin);
+      oval(g, -1.2, 2.2, 0.7, 0.7, fwMeta.accent);
+      oval(g, 1.2, 2.2, 0.7, 0.7, fwMeta.accent);
+      g.restore();
+    } else if (fwMeta.kind === "flipflop") {
+      g.save();
+      g.translate(footX, footY + 0.8);
+      g.rotate(k * 0.14 + stepX * 0.05);
+      oval(g, 0, 0.2, 4.5, 6.0, outline);
+      oval(g, 0, 0.2, 3.6, 5.1, fwMeta.base);
+      oval(g, 0, -0.6, 2.6, 3.1, skin);
+      line(g, [-2.2, -0.8, 0, -3.4, 2.2, -0.8], fwMeta.accent, 1.4);
       g.restore();
     } else {
-      line(g, [x + k, y - 3, x + k, y + 1], "#e5efdc", 5);
+      // Pro badminton sneaker + white athletic sock
+      line(g, [footX, footY - 4.2, footX, footY + 0.2], outline, 6.6);
+      line(g, [footX, footY - 4, footX, footY + 0.2], "#f0f5ea", 4.6);
       g.save();
-      g.translate(x + k, y + 1);
-      g.rotate(k * 0.19 + leg * 0.13);
-      oval(g, 0.4, 0.7, 3.8, 5.2, "#43505a");
-      oval(g, -0.2, -0.5, 3.6, 4.8, "#fff5dc");
-      line(g, [-2, 1, 1.8, 1], light, 1.3);
+      g.translate(footX, footY + 1);
+      g.rotate(k * 0.16 + stepX * 0.05);
+      oval(g, 0.2, 0.4, 4.8, 6.2, outline);
+      oval(g, 0.3, 0.6, 3.9, 5.2, fwMeta.accent);
+      oval(g, -0.2, -0.4, 3.7, 4.8, fwMeta.base);
+      line(g, [-2.2, 1.2, 2.0, 1.2], fwMeta.accent, 1.5);
       g.restore();
     }
   }
 
-  g.translate(0, -Math.abs(leg) * 1.4);
-  // Shorts (baggy team-colored shorts on Rooftop so teams remain crystal clear even shirtless!)
-  shape(
-    g,
-    "M-11-19Q0-23 11-19L13-8 4-7 0-12-4-7-13-8Z",
-    rooftop ? (lime ? "#7cb84d" : "#dc7984") : "#324851",
-  );
+  g.save();
+  g.translate(0, -bounce);
+  g.rotate(leanAngle);
 
-  // 3 Distinct Swing Postures: Overhead (Smash/Clear/Jump Smash), Side/Backhand Drive, Underhand Scoop (Drop/Lift)
+  // Custom Bottoms (shorts / stripe / jogger / skirt)
+  const bCol = profile.bottomColor || "#324851";
+  if (profile.bottomStyle === "skirt") {
+    drawOutlinedShape(g, "M-11-19Q0-23 11-19L16-6Q0-3-16-6Z", bCol, outline, 2.2);
+    line(g, [-9, -8, -11, -17], "#ffffff30", 1);
+    line(g, [9, -8, 11, -17], "#ffffff30", 1);
+  } else if (profile.bottomStyle === "jogger") {
+    drawOutlinedShape(g, "M-11-19Q0-23 11-19L12-4 4-3 0-10-4-3-12-4Z", bCol, outline, 2.2);
+  } else {
+    drawOutlinedShape(g, "M-11-19Q0-23 11-19L13-8 4-7 0-12-4-7-13-8Z", bCol, outline, 2.2);
+    if (profile.bottomStyle === "stripe") {
+      line(g, [-11.5, -18, -13, -9], "#f6f8f0cc", 1.8);
+      line(g, [11.5, -18, 13, -9], "#f6f8f0cc", 1.8);
+    }
+  }
+
+  // Swing & Arm Kinematics (pumping arms when running, dynamic overhead/backhand/scoop on swing)
   const phase = Math.sin(swing * Math.PI);
+  const armPump = isMoving && swing === 0 ? Math.cos(t) * 4.5 : 0;
   const backhandSwing = swingType === "backhand" || swingType === "block";
   const overheadSwing = swingType === "smash" || swingType === "jump_smash" || swingType === "clear";
   const underhandSwing = swingType === "drop" || swingType === "serve";
 
   let hx = dir * (17 + phase * 6);
-  let hy = -23 - phase * 9;
-  if (backhandSwing) {
+  let hy = -23 - phase * 9 + armPump * 0.4;
+  if (backhandSwing && swing > 0) {
     hx = -dir * (16 + phase * 8);
     hy = -24 - phase * 4;
-  } else if (overheadSwing) {
+  } else if (overheadSwing && swing > 0) {
     hx = dir * (13 - phase * 4);
     hy = jumpPx > 4 ? -39 - phase * 6 : -31 - phase * 11;
-  } else if (underhandSwing) {
+  } else if (underhandSwing && swing > 0) {
     hx = dir * (18 + phase * 5);
     hy = -15 - phase * 7;
   }
 
-  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -17 + leg * 1.6], shade, 5.4);
-  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -18 + leg * 1.6], skin, 4.2);
-  line(g, [10 * dir * (backhandSwing ? -0.4 : 1), -28, hx * 0.7, -21, hx, hy], shade, 5.7);
-  line(g, [10 * dir * (backhandSwing ? -0.4 : 1), -28, hx * 0.7, -22, hx, hy - 0.6], skin, 4.4);
-  line(g, [hx - 2 * dir, hy + 1, hx, hy - 0.5], "#f5e8c8", 3.7);
+  // Off-hand arm
+  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -17 - armPump], outline, 7);
+  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -17 - armPump], shade, 5.2);
+  line(g, [-10 * dir, -28, -15 * dir, -23, -13 * dir, -18 - armPump], skin, 4);
 
-  // Torso (Rooftop male seats 0,3 = shirtless tanned skin! Female seats 1,2 = tank top!)
+  // Racket arm
+  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -21, hx, hy], outline, 7.2);
+  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -21, hx, hy], shade, 5.5);
+  line(g, [10 * dir * (backhandSwing && swing > 0 ? -0.4 : 1), -28, hx * 0.7, -22, hx, hy - 0.6], skin, 4.2);
+  line(g, [hx - 2 * dir, hy + 1, hx, hy - 0.5], "#f5e8c8", 3.5);
+
+  // Custom Torso
   g.save();
   g.translate(0, -32);
-  const shirtless = rooftop && (i === 0 || i === 3);
-  if (shirtless) {
-    shape(g, "M-5 0Q-11 1-14 6L-11 11-9 10-9 18Q0 21 9 17L9 9 11 10 14 6Q11 0 6-1Z", skin);
+  if (profile.shirtStyle === "shirtless") {
+    drawOutlinedShape(g, "M-5 0Q-11 1-14 6L-11 11-9 10-9 18Q0 21 9 17L9 9 11 10 14 6Q11 0 6-1Z", skin, outline, 2.2);
     shape(g, "M-6 7Q0 9 6 7", shade);
     if (!front) {
-      g.fillStyle = "#f5f4dc99";
+      g.fillStyle = "#f5f4dcbb";
       g.font = "bold 8px Arial";
       g.textAlign = "center";
       g.fillText(String((i % 2) + 1), 0, 14);
     }
-  } else if (rooftop) {
-    // Sleeveless tank top (áo ba lỗ)
-    shape(g, "M-5 0Q-9 1-11 5L-9 18Q0 21 9 17L11 5Q9 0 6-1Z", gradient);
+  } else if (profile.shirtStyle === "tank") {
+    drawOutlinedShape(g, "M-5 0Q-9 1-11 5L-9 18Q0 21 9 17L11 5Q9 0 6-1Z", base, outline, 2.2);
     shape(g, "M-4 0Q0 6 4 0Z", skin);
+  } else if (profile.shirtStyle === "sleeveless") {
+    drawOutlinedShape(g, "M-6 0Q-10 1-11 6L-9 18Q0 21 9 17L11 6Q10 0 6-1Z", base, outline, 2.2);
+    line(g, [-7, 1, -9, 7], "#ffffffaa", 1.4);
+    line(g, [7, 1, 9, 7], "#ffffffaa", 1.4);
+    shape(g, "M-4 0Q0 6 4 0Z", skin);
+  } else if (profile.shirtStyle === "polo") {
+    drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 18Q0 22 10 17L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
+    shape(g, "M-6-1L-2 4 0 1 2 4 6-1Z", "#ffffffcc");
+    if (front) line(g, [0, 2, 0, 8], "#00000055", 1.2);
   } else {
-    shape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 18Q0 22 10 17L9 9 12 10 15 6Q11 0 6-1Z", gradient);
-    shape(g, "M-8 16Q0 19 9 15L9 18Q0 21-8 18Z", light);
-    shape(g, "M-5 0Q0 7 6 0L5-3-4-3Z", shade);
+    // Classic Club Jersey
+    drawOutlinedShape(g, "M-5 0Q-11 1-15 6L-12 11-9 10-9 18Q0 22 10 17L9 9 12 10 15 6Q11 0 6-1Z", base, outline, 2.2);
+    shape(g, "M-8 16Q0 19 9 15L9 18Q0 21-8 18Z", "#ffffff66");
+    shape(g, "M-5 0Q0 7 6 0L5-3-4-3Z", "#1f2b27");
     if (front) shape(g, "M3 6l5-1-2 3-4 0Z", "#f4f6de");
     else {
-      g.fillStyle = "#f5f4dc";
+      g.fillStyle = "#f8faee";
       g.font = "bold 9px Arial";
       g.textAlign = "center";
       g.fillText(String((i % 2) + 1), 0, 13);
@@ -1407,29 +1539,36 @@ function drawAthlete(
   }
   g.restore();
 
+  // Hair ponytail for female bot/seat variant
   if (i === 1 || i === 2) {
-    oval(g, 9, -44, 5, 5, hair);
-    shape(g, "M9-44Q19-43 15-34Q13-38 9-38Z", hair);
+    oval(g, 9, -44, 5.7, 5.7, outline);
+    oval(g, 9, -44, 4.7, 4.7, hair);
+    drawOutlinedShape(g, "M9-44Q19-43 15-34Q13-38 9-38Z", hair, outline, 1.8);
   }
-  oval(g, -9, -41, 2.6, 3, skin);
-  oval(g, 9, -41, 2.6, 3, skin);
+  oval(g, -9, -41, 3.2, 3.6, outline);
+  oval(g, -9, -41, 2.4, 2.8, skin);
+  oval(g, 9, -41, 3.2, 3.6, outline);
+  oval(g, 9, -41, 2.4, 2.8, skin);
 
+  // Head + Headband (headband carries team color so teams are clear from every angle!)
   if (front) {
-    oval(g, 0, -42, 10.5, 10.2, skin);
-    shape(g, "M-10-41Q-13-49-6-54Q3-59 10-51Q13-47 10-41L7-47Q2-45-3-47Q-6-43-9-44Z", hair);
-    shape(g, "M-10-47Q1-50 10-47L10-44Q1-47-10-44Z", light);
-    oval(g, -4.2, -41.5, 0.95, 1.25, "#332c30");
-    oval(g, 4.5, -41.8, 0.95, 1.25, "#332c30");
-    line(g, [-5.8, -44, -3.1, -44.6], hair, 0.8);
-    line(g, [3, -44.7, 6, -44.3], hair, 0.8);
+    oval(g, 0, -42, 11.4, 11.1, outline);
+    oval(g, 0, -42, 10.3, 10, skin);
+    drawOutlinedShape(g, "M-10-41Q-13-49-6-54Q3-59 10-51Q13-47 10-41L7-47Q2-45-3-47Q-6-43-9-44Z", hair, outline, 1.8);
+    shape(g, "M-10-47Q1-50 10-47L10-44Q1-47-10-44Z", teamCol);
+    oval(g, -4.2, -41.5, 1.05, 1.35, "#261f23");
+    oval(g, 4.5, -41.8, 1.05, 1.35, "#261f23");
+    line(g, [-5.8, -44.2, -3.1, -44.8], hair, 0.9);
+    line(g, [3, -44.9, 6, -44.5], hair, 0.9);
     g.strokeStyle = shade;
-    g.lineWidth = 0.95;
+    g.lineWidth = 1;
     g.stroke(getPath("M-1-37Q1-35 3-37"));
   } else {
-    oval(g, 0, -43, 10.8, 10.6, hair);
+    oval(g, 0, -43, 11.7, 11.5, outline);
+    oval(g, 0, -43, 10.6, 10.4, hair);
     shape(g, "M-9-48Q-5-57 5-52Q-2-53-8-46Z", "#ffffff25");
-    shape(g, "M-10-43Q0-40 10-45L10-42Q0-37-10-40Z", light);
-    shape(g, "M-9-42l-6 3 2 1-2 3 7-5Z", base);
+    shape(g, "M-10-43Q0-40 10-45L10-42Q0-37-10-40Z", teamCol);
+    shape(g, "M-9-42l-6 3 2 1-2 3 7-5Z", teamCol);
   }
 
   // Sweat drops when exhausted
@@ -1440,18 +1579,19 @@ function drawAthlete(
   }
 
   if (hasRacket) {
-    const racketAngle = backhandSwing
-      ? -dir * (0.9 + 2.2 * swing)
-      : overheadSwing
-        ? dir * (-0.3 + 2.5 * swing)
-        : underhandSwing
-          ? dir * (1.2 - 1.1 * swing)
-          : dir * (0.74 + 1.8 * swing + leg * 0.07);
-    drawRacket(g, hx, hy, racketAngle, lime ? "#cbef92" : "#ffc6bb");
+    const racketAngle =
+      backhandSwing && swing > 0
+        ? -dir * (0.9 + 2.2 * swing)
+        : overheadSwing && swing > 0
+          ? dir * (-0.3 + 2.5 * swing)
+          : underhandSwing && swing > 0
+            ? dir * (1.2 - 1.1 * swing)
+            : dir * (0.74 + 1.8 * swing + leg * 0.07);
+    drawRacket(g, hx, hy, racketAngle, rkMeta.frame, rkMeta.grip);
   }
 
-  if (swing > 0.05 && swing < 0.85 && backhandSwing) {
-    g.strokeStyle = "#f4a4ebcc";
+  if (swing > 0.05 && swing < 0.85) {
+    g.strokeStyle = backhandSwing ? "#f4a4ebcc" : rkMeta.trail + "aa";
     g.lineWidth = 2.2;
     g.beginPath();
     g.arc(0, -28, 22, -Math.PI * 0.85, -Math.PI * 0.15);
@@ -1460,42 +1600,96 @@ function drawAthlete(
 
   if (serving && hasRacket) oval(g, -14 * dir, -16, 2.9, 2.1, "#ffedb0");
 
+  g.restore(); // End body bounce + lean transform (keep nameplate level above head!)
+
+  // Crisp Nameplate above every player's head (with team color border + optional speaking indicator)
+  const displayName = (profile.name || (own ? "Bạn" : `VĐV ${i + 1}`)).slice(0, 14);
+  g.font = "bold 9px Arial, sans-serif";
+  const nameTextW = g.measureText(displayName).width;
+  const micPad = speaking ? 11 : 0;
+  const pillW = Math.max(28, nameTextW + 12 + micPad);
+  const pillY = -68 - bounce;
+  g.fillStyle = own ? "#132920ee" : "#11161be8";
+  g.strokeStyle = teamCol;
+  g.lineWidth = own ? 1.6 : 1.3;
+  g.beginPath();
+  g.roundRect(-pillW / 2, pillY, pillW, 13.5, 6);
+  g.fill();
+  g.stroke();
+  g.fillStyle = own ? "#f2ffcf" : "#eef2f4";
+  g.textAlign = "center";
+  g.fillText(displayName, -micPad * 0.45, pillY + 9.8);
+
+  if (speaking) {
+    const waveR = 3.2 + Math.sin(clock * 14) * 1.2;
+    const vx = pillW / 2 - 7;
+    const vy = pillY + 6.7;
+    oval(g, vx, vy, 2.5, 2.5, "#7df59e");
+    g.strokeStyle = "#7df59ebb";
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.arc(vx, vy, waveR, -0.7, 0.7);
+    g.stroke();
+  }
+
   const bubble = callout ?? (!hasRacket && own ? "NHẶT VỢT!" : undefined);
   if (bubble) {
     g.font = "bold 9px Arial";
     const bw = g.measureText(bubble).width + 12;
+    const by = pillY - 18;
     g.fillStyle = !hasRacket ? "#ffe169" : "#eef7d8";
     g.beginPath();
-    g.roundRect(-bw / 2, -88, bw, 15, 6);
+    g.roundRect(-bw / 2, by, bw, 15, 6);
     g.fill();
     g.fillStyle = "#182920";
     g.textAlign = "center";
-    g.fillText(bubble, 0, -77);
-  } else if (own) {
-    g.fillStyle = "#193c31";
-    g.beginPath();
-    g.roundRect(-14, -69, 28, 12, 6);
-    g.fill();
-    g.fillStyle = "#eef9c6";
-    g.font = "bold 8px Arial";
-    g.textAlign = "center";
-    g.fillText("BẠN", 0, -60);
-  }
-
-  // Animated green voice-chat wave indicator when player is speaking on mic
-  if (speaking) {
-    const waveR = 4 + Math.sin(clock * 14) * 1.5;
-    const vx = own || bubble ? 20 : 0;
-    const vy = own || bubble ? -64 : -66;
-    oval(g, vx, vy, 3.2, 3.2, "#7df59e");
-    g.strokeStyle = "#7df59ebb";
-    g.lineWidth = 1.4;
-    g.beginPath();
-    g.arc(vx, vy, waveR + 2.5, -0.7, 0.7);
-    g.stroke();
+    g.fillText(bubble, 0, by + 11);
   }
 
   g.restore();
+}
+
+export function drawAthletePreview(
+  g: G,
+  w: number,
+  h: number,
+  profile: PlayerProfile,
+  clock: number,
+) {
+  g.clearRect(0, 0, w, h);
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "#1d2c25");
+  grad.addColorStop(1, "#121c17");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  oval(g, w * 0.5, h * 0.78, w * 0.34, 14, "#274d3d");
+  const scale = Math.min(w, h) / 95;
+  const swingCycle = (clock * 0.7) % 1;
+  const swing = swingCycle < 0.35 ? swingCycle / 0.35 : 0;
+  drawAthlete(
+    g,
+    0,
+    { x: w * 0.5, y: h * 0.78, scale },
+    0,
+    true,
+    clock,
+    true,
+    { x: 0.16 * Math.sin(clock * 1.4), y: -0.08 },
+    swing,
+    "clear",
+    false,
+    false,
+    true,
+    false,
+    0,
+    100,
+    true,
+    false,
+    false,
+    false,
+    profile,
+  );
 }
 
 // LAYER 4: 2.5D Net OR Rooftop Clothesline full of colorful garments (+ Cat walking on line!)
@@ -1944,6 +2138,7 @@ export function render(
   speakingSeats?: boolean[],
   dpr = 1,
   smoothPositions?: Point[],
+  profilesOverride?: PlayerProfile[],
 ) {
   const theme: CourtTheme = themeOverride ?? m?.theme ?? "garden";
   const format: MatchFormat = m?.format ?? formatOverride;
@@ -2048,12 +2243,19 @@ export function render(
             x: previewHome[i].x + 0.028 * Math.sin(clock * 1.5 + i * 2),
             y: previewHome[i].y + 0.02 * Math.cos(clock + i),
           };
+      const rawVel = pState
+        ? pState.vel
+        : {
+            x: 0.042 * Math.cos(clock * 1.5 + i * 2),
+            y: -0.02 * Math.sin(clock + i),
+          };
+      const velLocal = team(seat) === 0 ? rawVel : { x: -rawVel.x, y: -rawVel.y };
       const locPos = local(worldPos, seat);
       const jumpZ = pState ? playerJumpZ(pState, now) : 0;
       const gp = project({ ...locPos, z: 0 }, cam);
       const jp = project({ ...locPos, z: jumpZ }, cam);
       const jumpPx = gp.y - jp.y;
-      const running = pState ? Math.hypot(pState.vel.x, pState.vel.y) > 0.05 : true;
+      const running = pState ? Math.hypot(pState.vel.x, pState.vel.y) > 0.035 : true;
       const swing = pState
         ? clamp((now - pState.swingAt) / 280, 0, 1)
         : (Math.floor(clock * 0.44) % 2 ? (format === "1v1" ? 2 : 3) : 0) === i
@@ -2061,12 +2263,15 @@ export function render(
           : 0;
       const callout =
         pState?.callout && now < pState.callout.until ? pState.callout.text : undefined;
+      const profile =
+        m?.profiles?.[i] ?? profilesOverride?.[i] ?? defaultProfileForSeat(i, !!m ? false : i > 0);
       return {
         i,
         locY: locPos.y,
         gp,
         jumpPx,
         running,
+        velLocal,
         swing: swing === 1 ? 0 : swing,
         swingType: pState?.swingType ?? "clear",
         dashing: pState ? now < pState.dashUntil : false,
@@ -2076,6 +2281,7 @@ export function render(
         rage: pState?.rage ?? 0,
         stamina: pState?.stamina ?? 100,
         speaking: !!speakingSeats?.[i],
+        profile,
         callout,
       };
     })
@@ -2090,6 +2296,7 @@ export function render(
       team(v.i) !== team(seat),
       clock,
       v.running,
+      v.velLocal,
       v.swing,
       v.swingType,
       v.dashing,
@@ -2102,6 +2309,7 @@ export function render(
       m?.phase === "serve" && m.server === v.i,
       theme === "rooftop",
       v.speaking,
+      v.profile,
       v.callout,
     );
 

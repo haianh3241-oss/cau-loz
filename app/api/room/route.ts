@@ -2,6 +2,11 @@ import { getWorkerEnv } from "../../../lib/worker-env";
 import { getRamRoom, insertRamRoom, pruneRamRooms, touchRamRoom } from "../../../lib/memory-d1";
 import { hub } from "../../../lib/room-hub.mjs";
 import {
+  defaultProfileForSeat,
+  sanitizeProfile,
+  type PlayerProfile,
+} from "../../../game/profile";
+import {
   advanceRoomMatch,
   clampHalfCourt,
   dist,
@@ -27,6 +32,7 @@ type VoiceSig = {
 };
 type Room = {
   players: (Player | null)[];
+  profiles?: (PlayerProfile | null)[];
   host: number;
   match: Match | null;
   theme?: CourtTheme;
@@ -55,6 +61,7 @@ type RoomPayload = {
   to?: number;
   kind?: string;
   data?: string;
+  profile?: unknown;
 };
 
 type WsSub = {
@@ -88,6 +95,7 @@ function view(code: string, r: Room, seat: number, now: number) {
     format,
     theme: r.theme ?? r.match?.theme ?? "garden",
     players: r.players.map((p) => !!p && now - p.last < 30000),
+    profiles: [0, 1, 2, 3].map((i) => r.profiles?.[i] ?? defaultProfileForSeat(i, !r.players[i])),
     voice: r.voice ?? [false, false, false, false],
     signals: (r.signals ?? []).filter((s) => s.to === seat && now - s.ts < 25000),
     match: r.match,
@@ -130,6 +138,7 @@ function mutateRoom(
   r.format = roomFormat;
   if (!r.voice) r.voice = [false, false, false, false];
   if (!r.signals) r.signals = [];
+  if (!r.profiles) r.profiles = [null, null, null, null];
 
   let seat = r.players.findIndex((p) => p?.key === key);
   let changed = false;
@@ -151,6 +160,7 @@ function mutateRoom(
       if (p && now - p.last > 45000) {
         r.players[i] = null;
         r.voice![i] = false;
+        r.profiles![i] = null;
         changed = true;
       }
     });
@@ -174,6 +184,7 @@ function mutateRoom(
       };
     }
     r.players[seat] = { key, last: now };
+    r.profiles[seat] = sanitizeProfile(data.profile, seat);
     changed = true;
   }
 
@@ -183,6 +194,11 @@ function mutateRoom(
       seat,
       changed,
     };
+  }
+
+  if (op === "join" && data.profile) {
+    r.profiles[seat] = sanitizeProfile(data.profile, seat);
+    changed = true;
   }
 
   if (now - r.players[seat]!.last > 5000) {
@@ -216,10 +232,21 @@ function mutateRoom(
   if (op === "leave") {
     r.players[seat] = null;
     r.voice[seat] = false;
+    r.profiles![seat] = null;
     changed = true;
     if (r.host === seat) {
       r.host = r.players.findIndex((p) => !!p && now - p.last < 30000);
     }
+  } else if (op === "profile") {
+    const clean = sanitizeProfile(data.profile, seat);
+    r.profiles![seat] = clean;
+    if (r.match) {
+      if (!r.match.profiles) {
+        r.match.profiles = [0, 1, 2, 3].map((i) => defaultProfileForSeat(i, !r.players[i]));
+      }
+      r.match.profiles[seat] = clean;
+    }
+    changed = true;
   } else if (op === "theme") {
     if (seat !== r.host) return { error: { body: { error: "Chủ phòng sẽ chọn sân." }, status: 403 }, seat, changed };
     const nextTheme: CourtTheme = parseTheme(data.theme);
@@ -279,7 +306,10 @@ function mutateRoom(
       }
       const theme: CourtTheme = data.theme ? parseTheme(data.theme) : (r.theme ?? "garden");
       r.theme = theme;
-      r.match = newMatch(now, theme, roomFormat);
+      const matchProfiles = [0, 1, 2, 3].map(
+        (i) => r.profiles?.[i] ?? defaultProfileForSeat(i, !r.players[i]),
+      );
+      r.match = newMatch(now, theme, roomFormat, matchProfiles);
       changed = true;
     }
   } else if (op === "dash" && r.match && r.match.phase === "flight") {
@@ -339,6 +369,7 @@ function handleRamOp(payload: RoomPayload): { status: number; body: unknown } {
     const format: MatchFormat = parseFormat(payload.format);
     const r: Room = {
       players: [{ key, last: now }, null, null, null],
+      profiles: [sanitizeProfile(payload.profile, 0), null, null, null],
       host: 0,
       match: null,
       theme,
@@ -422,6 +453,7 @@ export async function POST(request: Request) {
     const format: MatchFormat = parseFormat(data.format);
     const r: Room = {
       players: [{ key, last: now }, null, null, null],
+      profiles: [sanitizeProfile(data.profile, 0), null, null, null],
       host: 0,
       match: null,
       theme,

@@ -11,6 +11,7 @@ import {
 } from "./match";
 import { render } from "./render";
 import { GamepadReader } from "./gamepad";
+import type { PlayerProfile } from "./profile";
 
 type Props = {
   matchRef: React.RefObject<Match | null>;
@@ -20,6 +21,7 @@ type Props = {
   offset: number;
   active: boolean;
   graphics?: "smooth" | "sharp";
+  profiles?: PlayerProfile[];
   joyDirRef: React.RefObject<Point>;
   speakingSeatsRef?: React.RefObject<boolean[]>;
   onHit: (t: Technique, aimX: number) => void;
@@ -211,6 +213,7 @@ export default function Arena(props: Props) {
         p.speakingSeatsRef?.current,
         dpr,
         m ? smoothPositions : undefined,
+        p.profiles,
       );
     };
 

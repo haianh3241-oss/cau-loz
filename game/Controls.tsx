@@ -457,7 +457,7 @@ export default function Controls({
                 (incomingSmash ? " blockhint" : "")
               }
               disabled={editing || hasNoRacket || stumbling}
-              aria-label={incomingSmash ? "Kê vợt phản đập" : "Ve trái"}
+              aria-label={incomingSmash ? "Kê vợt phản đập" : "Ve cầu"}
               onPointerDown={(e) => {
                 if (editing) return;
                 e.preventDefault();
@@ -465,7 +465,7 @@ export default function Controls({
               }}
             >
               {incomingSmash ? <ShieldAlert size={15} /> : <Wind size={15} />}
-              <span>{incomingSmash ? "Phản đập" : "Ve trái"}</span>
+              <span>{incomingSmash ? "Phản đập" : "Ve cầu"}</span>
             </button>
           </div>
         </div>
