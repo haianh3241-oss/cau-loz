@@ -54,6 +54,7 @@ type Props = {
   hideTouchControls: boolean;
   isOnline: boolean;
   pingMs?: number | null;
+  pingIsP2p?: boolean;
   onMoveChange: (dir: Point) => void;
   onDash: () => void;
   onTechnique: (t: Technique) => void;
@@ -81,6 +82,7 @@ export default function Controls({
   hideTouchControls,
   isOnline,
   pingMs,
+  pingIsP2p,
   onMoveChange,
   onDash,
   onTechnique,
@@ -173,8 +175,9 @@ export default function Controls({
   };
 
   const ragePct = rageActive ? 100 : Math.round(Math.max(0, Math.min(100, rage)));
-  const stamPct = rageActive ? 100 : Math.round(Math.max(0, Math.min(100, stamina)));
-  const tired = !rageActive && stamPct <= 10;
+  const stamPct = Math.round(Math.max(0, Math.min(100, stamina)));
+  const tired = stamPct <= 20;
+  const critical = stamPct < 10;
   const dashReady = dashCooldownRatio <= 0.01 && !stumbling;
 
   const clusterStyle = (off: HudOffset): React.CSSProperties => ({
@@ -206,14 +209,14 @@ export default function Controls({
         <div className="hudtop">
           <div className="hudmeters">
             <div
-              className={"staminapill" + (rageActive ? " infinite" : tired ? " low" : "")}
+              className={"staminapill" + (tired ? " low" : "")}
               aria-label={`Thể lực ${stamPct}%`}
             >
               <Zap size={13} />
               <div className="staminatrack">
                 <div className="staminafill" style={{ width: `${stamPct}%` }} />
               </div>
-              <b>{rageActive ? "VÔ HẠN" : tired ? "MỆT!" : `${stamPct}%`}</b>
+              <b>{critical ? `NGÃ ${stamPct}%` : tired ? `MỆT ${stamPct}%` : `${stamPct}%`}</b>
             </div>
 
             <div
@@ -232,12 +235,14 @@ export default function Controls({
             {isOnline && typeof pingMs === "number" && (
               <span
                 className={
-                  "pingbadge" + (pingMs > 140 ? " bad" : pingMs > 80 ? " mid" : "")
+                  "pingbadge" +
+                  (pingIsP2p ? " p2p" : "") +
+                  (pingMs > 140 ? " bad" : pingMs > 80 ? " mid" : "")
                 }
-                title="Độ trễ mạng"
+                title={pingIsP2p ? "Kết nối trực tiếp P2P UDP" : "Độ trễ qua máy chủ"}
               >
                 <i />
-                {pingMs}ms
+                {pingIsP2p ? `P2P ${pingMs}ms` : `${pingMs}ms`}
               </span>
             )}
             {gamepadConnected && (

@@ -18,7 +18,9 @@ export type P2PGamePacket =
       serial: number;
       at: number;
     }
-  | { t: "dash"; seat: number; dir: { x: number; y: number }; pos: { x: number; y: number } };
+  | { t: "dash"; seat: number; dir: { x: number; y: number }; pos: { x: number; y: number } }
+  | { t: "ping"; ts: number }
+  | { t: "pong"; ts: number };
 
 type SendSignalFn = (to: number, kind: "offer" | "answer" | "ice", data: string) => Promise<void>;
 
@@ -34,6 +36,7 @@ type PeerState = {
   pendingIce: RTCIceCandidateInit[];
   queue: Promise<void>;
   sender: RTCRtpSender | null;
+  rttMs: number | null;
 };
 
 const ICE_SERVERS: RTCIceServer[] = [
@@ -149,13 +152,29 @@ export class VoiceManager {
   private wireDataChannel(entry: PeerState, dc: RTCDataChannel) {
     entry.dc = dc;
     dc.onmessage = (ev) => {
-      if (!this.onGamePacket || typeof ev.data !== "string") return;
+      if (typeof ev.data !== "string") return;
       try {
-        this.onGamePacket(JSON.parse(ev.data) as P2PGamePacket);
+        const pkt = JSON.parse(ev.data) as P2PGamePacket;
+        if (pkt.t === "ping") {
+          if (dc.readyState === "open") {
+            dc.send(JSON.stringify({ t: "pong", ts: pkt.ts }));
+          }
+          return;
+        }
+        if (pkt.t === "pong") {
+          const rtt = Math.max(1, Date.now() - pkt.ts);
+          entry.rttMs =
+            entry.rttMs === null ? rtt : Math.round(entry.rttMs * 0.65 + rtt * 0.35);
+          return;
+        }
+        this.onGamePacket?.(pkt);
       } catch {}
     };
     dc.onclose = () => {
-      if (entry.dc === dc) entry.dc = null;
+      if (entry.dc === dc) {
+        entry.dc = null;
+        entry.rttMs = null;
+      }
     };
   }
 
@@ -178,6 +197,7 @@ export class VoiceManager {
       pendingIce: [],
       queue: Promise.resolve(),
       sender: null,
+      rttMs: null,
     };
 
     if (this.mySeat < peerSeat) {
@@ -270,6 +290,37 @@ export class VoiceManager {
       if (p.dc && p.dc.readyState === "open") return true;
     }
     return false;
+  }
+
+  pingPeers() {
+    let raw: string | null = null;
+    for (const p of this.peers.values()) {
+      if (p.dc && p.dc.readyState === "open") {
+        if (raw === null) raw = JSON.stringify({ t: "ping", ts: Date.now() });
+        try {
+          p.dc.send(raw);
+        } catch {}
+      }
+    }
+  }
+
+  getP2pPingStats(): { openCount: number; avgRttMs: number | null } {
+    let openCount = 0;
+    let sum = 0;
+    let rttCount = 0;
+    for (const p of this.peers.values()) {
+      if (p.dc && p.dc.readyState === "open") {
+        openCount++;
+        if (p.rttMs !== null) {
+          sum += p.rttMs;
+          rttCount++;
+        }
+      }
+    }
+    return {
+      openCount,
+      avgRttMs: rttCount > 0 ? Math.round(sum / rttCount) : null,
+    };
   }
 
   sync(

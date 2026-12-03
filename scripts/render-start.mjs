@@ -15,7 +15,8 @@ const server = createServer((req, res) => {
   void handle(req, res);
 });
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+const r3 = (n) => Math.round(n * 1000) / 1000;
 
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url || "/", "http://localhost");
@@ -23,12 +24,15 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
+  socket.setNoDelay?.(true);
   wss.handleUpgrade(req, socket, head, (ws) => {
     wss.emit("connection", ws);
   });
 });
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
+  req?.socket?.setNoDelay?.(true);
+  ws._socket?.setNoDelay?.(true);
   let subCode = "";
   let subClient = null;
 
@@ -101,10 +105,10 @@ wss.on("connection", (ws) => {
           const pkt = JSON.stringify({
             t: "pos",
             seat,
-            x: m.players[seat].pos.x,
-            y: m.players[seat].pos.y,
-            vx: m.players[seat].vel.x,
-            vy: m.players[seat].vel.y,
+            x: r3(m.players[seat].pos.x),
+            y: r3(m.players[seat].pos.y),
+            vx: r3(m.players[seat].vel.x),
+            vy: r3(m.players[seat].vel.y),
             now,
           });
           for (const other of subs) {
@@ -139,7 +143,7 @@ setInterval(() => {
   if (hub.subs.size > 0 && hub.tickActive) {
     hub.tickActive(Date.now());
   }
-}, 33);
+}, 16);
 
 server.listen(port, hostname, () => {
   console.log(`Cầu loz ready on http://${hostname}:${port}`);

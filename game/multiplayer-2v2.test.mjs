@@ -138,7 +138,7 @@ test("stepRemotePlayer advances smoothly within half-court and damps stale veloc
   assert.ok(speedStale < speedFresh * 0.4);
 });
 
-test("30Hz server tick advances 4-player 2v2 queued actions quickly and cheaply", () => {
+test("60Hz server tick advances 4-player 2v2 queued actions quickly and cheaply", () => {
   const rooms = Array.from({ length: 10 }, (_, idx) => {
     const m = newMatch(1000 + idx, "arena", "2v2");
     hit(m, 0, { technique: "clear" }, 1050);
@@ -147,11 +147,11 @@ test("30Hz server tick advances 4-player 2v2 queued actions quickly and cheaply"
 
   const t0 = performance.now();
   for (let tick = 0; tick < 60; tick++) {
-    const now = 1083 + tick * 33;
+    const now = 1066 + tick * 16;
     for (const m of rooms) {
       advanceRoomMatch(m, now, humans2v2);
     }
   }
   const elapsedMs = performance.now() - t0;
-  assert.ok(elapsedMs < 80, `Expected 600 ticks across 10 2v2 rooms < 80ms, got ${elapsedMs.toFixed(2)}ms`);
+  assert.ok(elapsedMs < 80, `Expected 600 ticks at 60Hz across 10 2v2 rooms < 80ms, got ${elapsedMs.toFixed(2)}ms`);
 });

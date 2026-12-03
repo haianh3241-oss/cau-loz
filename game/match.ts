@@ -62,7 +62,7 @@ export function defaultProfileForSeat(seat: number, isBot = false): PlayerProfil
   const base = DEFAULT_PROFILES[seat % 4] ?? DEFAULT_PROFILES[0];
   return {
     ...base,
-    name: isBot ? (seat === 0 ? "Bot" : `Bot ${base.name}`) : seat === 0 ? "Bạn" : `Tay vợt ${seat + 1}`,
+    name: isBot ? "Newbie" : seat === 0 ? "Bạn" : `Tay vợt ${seat + 1}`,
   };
 }
 
@@ -490,9 +490,9 @@ export function triggerDash(m: Match, seat: number, dirLocal: Point, now: number
     }
   }
 
-  // Attempting to Dash while exhausted (stamina <= 0 and not in Rage mode): stumble & fling racket!
-  if (!p.rageActive && p.stamina <= 0.5) {
-    p.stamina = 0;
+  // Attempting to Dash below 10% stamina stumbles & flings racket (even while Rage is active!)
+  if (p.stamina < 10) {
+    p.stamina = Math.max(0, p.stamina - 4);
     p.stumbleUntil = now + 900;
     p.dashCooldown = now + 1850;
     p.dashDir = { x: dx, y: dy };
@@ -506,12 +506,10 @@ export function triggerDash(m: Match, seat: number, dirLocal: Point, now: number
     return true;
   }
 
-  if (!p.rageActive) {
-    p.stamina = clamp(p.stamina - 8, 0, 100);
-  }
-  p.dashUntil = now + 265;
-  p.recoverUntil = now + 480;
-  p.dashCooldown = now + 1650;
+  p.stamina = clamp(p.stamina - 14, 0, 100);
+  p.dashUntil = now + 185;
+  p.recoverUntil = now + 380;
+  p.dashCooldown = now + 1450;
   p.dashDir = { x: dx, y: dy };
   p.swingType = "lunge";
   p.swingAt = now;
@@ -549,9 +547,11 @@ export function movePlayerLocal(
     vy /= mag;
   }
 
-  // Passive stamina recovery when standing still (not in Rage)
-  if (!dashing && mag < 0.08 && !p.rageActive) {
-    p.stamina = clamp(p.stamina + 16 * dt, 0, 100);
+  // Running drains stamina slightly; standing still rests and recovers stamina (never locked)
+  if (!dashing && mag > 0.35) {
+    p.stamina = clamp(p.stamina - 3.4 * dt, 0, 100);
+  } else if (!dashing && mag < 0.08) {
+    p.stamina = clamp(p.stamina + 11 * dt, 0, 100);
   }
 
   // Magnetic Footwork Assist toward landing zone OR dropped racket
@@ -577,8 +577,9 @@ export function movePlayerLocal(
     }
   }
 
-  const exhausted = !p.rageActive && p.stamina <= 0.5;
-  const targetSpeed = dashing ? 1.05 : recovering ? 0.2 : exhausted ? 0.22 : 0.36;
+  const tired = p.stamina <= 20;
+  const exhausted = p.stamina < 10;
+  const targetSpeed = dashing ? 0.84 : recovering ? 0.2 : exhausted ? 0.23 : tired ? 0.27 : 0.36;
 
   // Smooth footwork inertia (~90ms response)
   const targetWorldVel = {
@@ -652,8 +653,8 @@ export function reachInfo(m: Match, seat: number, now: number) {
   const player = m.players[seat];
   const d = dist(player.pos, p);
   const dashing = now < player.recoverUntil;
-  const maxReach = dashing ? 0.185 : 0.155;
-  const lateGrace = now <= f.start + f.duration + 135;
+  const maxReach = dashing ? 0.145 : 0.118;
+  const lateGrace = now <= f.start + f.duration + 95;
 
   const reachable =
     !player.droppedRacket &&
@@ -665,11 +666,11 @@ export function reachInfo(m: Match, seat: number, now: number) {
     p.height <= 0.29;
 
   let quality: TimingQuality = "late";
-  if ((f.shot === "smash" || f.shot === "jump_smash") && p.t >= 0.56 && now <= f.start + f.duration + 85 && d <= 0.16) {
+  if ((f.shot === "smash" || f.shot === "jump_smash") && p.t >= 0.56 && now <= f.start + f.duration + 75 && d <= 0.125) {
     quality = "block";
-  } else if (d <= 0.088 && p.t >= 0.58 && p.t <= 0.94 && now <= f.start + f.duration) {
+  } else if (d <= 0.068 && p.t >= 0.58 && p.t <= 0.94 && now <= f.start + f.duration) {
     quality = "perfect";
-  } else if (d <= 0.138 && p.t <= 0.975 && now <= f.start + f.duration + 45) {
+  } else if (d <= 0.102 && p.t <= 0.975 && now <= f.start + f.duration + 40) {
     quality = "good";
   }
   return { reachable, quality, dist: d, z: p.height, t: p.t };
@@ -679,8 +680,8 @@ export function canReturn(m: Match, seat: number, now: number): boolean {
   return reachInfo(m, seat, now).reachable;
 }
 
-function computeOutOffset(aimX: number, quality: TimingQuality, stamina: number, rageActive: boolean, strongShot: boolean) {
-  const exhausted = !rageActive && stamina <= 10;
+function computeOutOffset(aimX: number, quality: TimingQuality, stamina: number, strongShot: boolean) {
+  const exhausted = stamina < 10;
   // Skilled timing with stamina stays cleanly inside the lines
   if (!exhausted && quality !== "late") return { dx: 0, dy: 0 };
 
@@ -744,7 +745,7 @@ function buildTargetAndArc(
   const current = flightPosition(f, now);
   const bhZone = isBackhandZone(m, seat, now);
   const qMe = local(player.pos, seat);
-  const tiredMul = !player.rageActive && player.stamina <= 0.5 ? 0.84 : 1.0;
+  const tiredMul = player.stamina < 10 ? 0.82 : player.stamina <= 20 ? 0.91 : 1.0;
 
   // Miracle Block counter against opponent's Smash / Jump Smash
   if (
@@ -764,8 +765,8 @@ function buildTargetAndArc(
       duration: 1120,
       speed: 0.52,
       hitStop: 65,
-      rageDelta: 35,
-      staminaCost: 6,
+      rageDelta: 22,
+      staminaCost: 8,
       quality: "block" as TimingQuality,
     };
   }
@@ -777,7 +778,7 @@ function buildTargetAndArc(
   // 1. SMASH BUTTON: Jump Smash if Rage Active + high, Regular Smash if high, Flat Drive if low!
   if (input.technique === "smash") {
     if (player.rageActive && current.height >= NET_HEIGHT + 0.01) {
-      const out = computeOutOffset(aimX, quality, player.stamina, true, false);
+      const out = computeOutOffset(aimX, quality, player.stamina, false);
       const targetX = clamp(baseTargetX + out.dx, -0.06, 1.06);
       const targetY = clamp(0.24 - aimX * 0.01 + (seededUnit(m.serial, seat, 11) - 0.5) * 0.04, 0.16, 0.34);
       return {
@@ -792,14 +793,14 @@ function buildTargetAndArc(
         speed: 0.98,
         hitStop: 85,
         rageDelta: -100,
-        staminaCost: 0,
+        staminaCost: 10,
         quality: "perfect" as TimingQuality,
       };
     }
 
     if (current.height >= OVERHEAD_MIN_Z) {
       // Regular overhead Smash (available anytime shuttle is high!)
-      const out = computeOutOffset(aimX, quality, player.stamina, player.rageActive, true);
+      const out = computeOutOffset(aimX, quality, player.stamina, true);
       const targetX = clamp(baseTargetX + out.dx, -0.06, 1.06);
       const targetY = clamp((quality === "late" ? 0.31 : 0.24) + out.dy, 0.15, 0.36);
       return {
@@ -813,14 +814,14 @@ function buildTargetAndArc(
         duration: Math.round(810 / qualitySpeedMul),
         speed: 0.82 * qualitySpeedMul,
         hitStop: quality === "perfect" ? 40 : 0,
-        rageDelta: quality === "perfect" ? 26 : 16,
-        staminaCost: 12,
+        rageDelta: quality === "perfect" ? 14 : quality === "good" ? 8 : 4,
+        staminaCost: 16,
         quality,
       };
     }
 
     // Low shuttle + Smash button -> Flat Fast Drive just over net (NEVER balloons into Clear!)
-    const out = computeOutOffset(aimX, quality, player.stamina, player.rageActive, true);
+    const out = computeOutOffset(aimX, quality, player.stamina, true);
     const targetX = clamp(baseTargetX + out.dx, -0.06, 1.06);
     const targetY = clamp(0.18 + out.dy, -0.04, 0.3);
     return {
@@ -834,8 +835,8 @@ function buildTargetAndArc(
       duration: Math.round(980 / qualitySpeedMul),
       speed: 0.64 * qualitySpeedMul,
       hitStop: 0,
-      rageDelta: quality === "perfect" ? 24 : 14,
-      staminaCost: 10,
+      rageDelta: quality === "perfect" ? 12 : quality === "good" ? 7 : 3,
+      staminaCost: 13,
       quality,
     };
   }
@@ -855,8 +856,8 @@ function buildTargetAndArc(
       duration: Math.round((current.height >= OVERHEAD_MIN_Z ? 1180 : 1320) / qualitySpeedMul),
       speed: 0.44 * qualitySpeedMul,
       hitStop: 0,
-      rageDelta: quality === "perfect" ? 26 : quality === "good" ? 15 : 8,
-      staminaCost: 8,
+      rageDelta: quality === "perfect" ? 12 : quality === "good" ? 7 : 3,
+      staminaCost: 10,
       quality,
     };
   }
@@ -865,12 +866,12 @@ function buildTargetAndArc(
   if (input.technique === "backhand") {
     const bhBonus = bhZone ? 1.16 : 1.0;
     const crossBias = aimX !== 0 ? aimX : qMe.x < 0.5 ? 0.72 : -0.72;
-    const out = computeOutOffset(crossBias, quality, player.stamina, player.rageActive, true);
+    const out = computeOutOffset(crossBias, quality, player.stamina, true);
     const bhTargetX = clamp(0.5 + crossBias * spanX + out.dx, -0.06, 1.06);
     const bhTargetY = clamp((quality === "late" ? 0.23 : bhZone ? 0.15 : 0.2) + out.dy, -0.04, 0.32);
     const worldDir = team(seat) === 0 ? 1 : -1;
     const curve = (crossBias >= 0 ? -0.085 : 0.085) * worldDir;
-    const baseRage = quality === "perfect" ? 26 : quality === "good" ? 15 : 8;
+    const baseRage = quality === "perfect" ? 12 : quality === "good" ? 7 : 3;
     return {
       shot: "backhand" as Shot,
       target: local({ x: bhTargetX, y: bhTargetY }, seat),
@@ -882,14 +883,14 @@ function buildTargetAndArc(
       duration: Math.round(1080 / (qualitySpeedMul * bhBonus)),
       speed: clamp(0.56 * qualitySpeedMul * bhBonus, 0.3, 0.85),
       hitStop: bhZone && quality === "perfect" ? 30 : 0,
-      rageDelta: bhZone && quality === "perfect" ? 32 : baseRage,
-      staminaCost: 10,
+      rageDelta: bhZone && quality === "perfect" ? 16 : baseRage,
+      staminaCost: 13,
       quality,
     };
   }
 
   // 4. CLEAR (Phông sâu / Bung cầu bổng)
-  const out = computeOutOffset(aimX, quality, player.stamina, player.rageActive, true);
+  const out = computeOutOffset(aimX, quality, player.stamina, true);
   const clearX = clamp(baseTargetX + out.dx, -0.06, 1.06);
   const clearY = clamp((quality === "late" ? 0.21 : quality === "perfect" ? 0.075 : 0.115) + out.dy, -0.05, 0.26);
   return {
@@ -903,8 +904,8 @@ function buildTargetAndArc(
     duration: Math.round(1960 / qualitySpeedMul),
     speed: 0.34 * qualitySpeedMul,
     hitStop: 0,
-    rageDelta: quality === "perfect" ? 24 : quality === "good" ? 14 : 8,
-    staminaCost: 10,
+    rageDelta: quality === "perfect" ? 12 : quality === "good" ? 7 : 3,
+    staminaCost: 13,
     quality,
   };
 }
@@ -943,23 +944,22 @@ export function launchShot(
         return { x: p.x, y: p.y };
       })();
 
+  // Stamina is NEVER locked even while Rage is active
+  player.stamina = clamp(player.stamina - built.staminaCost, 0, 100);
   if (built.rageDelta < 0) {
     // Executed Jump Smash: consumes Rage mode & returns to normal
     player.rage = 0;
     player.rageActive = false;
     player.jumpUntil = now + 420;
   } else {
-    if (!player.rageActive) {
-      player.stamina = clamp(player.stamina - built.staminaCost, 0, 100);
-    }
-    const rallyBonus = m.rally > 4 ? 4 : 0;
-    const dashBonus = now < player.recoverUntil ? 6 : 0;
+    const rallyBonus = m.rally > 6 ? 2 : 0;
+    const dashBonus = now < player.recoverUntil ? 3 : 0;
     if (!player.rageActive) {
       player.rage = clamp(player.rage + built.rageDelta + rallyBonus + dashBonus, 0, 100);
       if (player.rage >= 100) {
-        // Activate unlimited-time Rage state + refill stamina 100%!
+        // Activate unlimited-time Rage state & restore +30% stamina (without locking drain)
         player.rageActive = true;
-        player.stamina = 100;
+        player.stamina = clamp(player.stamina + 30, 0, 100);
         m.lastEvent = { type: "rage", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 1200 };
       }
     }
@@ -1060,16 +1060,15 @@ export function hit(
       ? clamp(clientAt, Math.max(f.start, now - 220), now + 45)
       : now;
 
-  if (evalNow > f.start + f.duration + 135) return "Cầu đã chạm sân.";
+  if (evalNow > f.start + f.duration + 95) return "Cầu đã chạm sân.";
 
   const info = reachInfo(m, seat, evalNow);
   if (info.reachable) {
-    // Deterministic rare rim-whiff only when exhausted & lunging at extreme edge late
+    // Deterministic rare rim-whiff only when exhausted (<10% stamina) & lunging at edge late
     if (
-      !player.rageActive &&
-      player.stamina <= 0.5 &&
+      player.stamina < 10 &&
       info.quality === "late" &&
-      info.dist > 0.14 &&
+      info.dist > 0.1 &&
       seededUnit(m.serial, seat, 29) < 0.12
     ) {
       player.swingAt = now;
@@ -1084,10 +1083,10 @@ export function hit(
 
   // If shuttle is already crossing/past on our side and player swings out of reach -> real Whiff!
   const p = flightPosition(f, evalNow);
-  if (p.t >= 0.48 && info.dist > 0.185) {
+  if (p.t >= 0.48 && info.dist > 0.145) {
     player.swingAt = now;
     player.swingType = "miss";
-    if (!player.rageActive) player.stamina = clamp(player.stamina - 4, 0, 100);
+    player.stamina = clamp(player.stamina - 6, 0, 100);
     m.lastEvent = { type: "whiff", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 500 };
     return "Đánh hụt tầm vợt!";
   }
@@ -1115,7 +1114,7 @@ export function scorePoint(m: Match, winner: number, now: number, reason: string
   m.players.forEach((p) => {
     p.droppedRacket = null;
     p.stumbleUntil = 0;
-    p.stamina = p.rageActive ? 100 : clamp(p.stamina + 22, 0, 100);
+    p.stamina = clamp(p.stamina + 14, 0, 100);
   });
 }
 
@@ -1169,7 +1168,7 @@ function stepBotsMovement(m: Match, bots: boolean[], dtMs: number, now: number):
       if (team(i) === defendTeam) {
         goalLocal = local(mix(f.from, f.to, 0.94), i);
         const td = Math.hypot(0.56 * (goalLocal.x - me.x), goalLocal.y - me.y);
-        if (td > 0.25 && f.shot === "drop" && p.stamina > 12 && Math.random() < 0.1) {
+        if (td > 0.25 && f.shot === "drop" && p.stamina >= 24 && Math.random() < 0.1) {
           triggerDash(m, i, { x: goalLocal.x - me.x, y: goalLocal.y - me.y }, now);
         }
       } else {
@@ -1190,7 +1189,7 @@ function stepBotsMovement(m: Match, bots: boolean[], dtMs: number, now: number):
       if (iTake) {
         goalLocal = local(mix(f.from, f.to, 0.94), i);
         const td = Math.hypot(0.56 * (goalLocal.x - me.x), goalLocal.y - me.y);
-        if (td > 0.24 && f.shot === "drop" && p.stamina > 12 && Math.random() < 0.1) {
+        if (td > 0.24 && f.shot === "drop" && p.stamina >= 24 && Math.random() < 0.1) {
           triggerDash(m, i, { x: goalLocal.x - me.x, y: goalLocal.y - me.y }, now);
         }
       } else {
@@ -1268,7 +1267,7 @@ export function step(
         m.queued[seat] = null;
       } else {
         const info = reachInfo(m, seat, now);
-        if (info.reachable && (info.t >= 0.68 || info.dist <= 0.088)) {
+        if (info.reachable && (info.t >= 0.68 || info.dist <= 0.072)) {
           m.queued[seat] = null;
           launchShot(m, seat, q.input, now);
           return true;
@@ -1287,7 +1286,7 @@ export function step(
     if (info.reachable && (info.quality === "perfect" || info.t >= 0.84)) {
       const pressure =
         (f.shot === "jump_smash" ? 0.34 : f.shot === "smash" ? 0.2 : 0.04) +
-        (info.dist > 0.115 ? 0.16 : 0) +
+        (info.dist > 0.095 ? 0.16 : 0) +
         f.speed * 0.14;
       if (Math.random() > pressure) {
         launchShot(m, seat, botChooseAction(m, seat, now), now);
@@ -1297,7 +1296,7 @@ export function step(
   }
 
   const end = f.start + f.duration;
-  if (now < end + 135) return botsMoved;
+  if (now < end + 100) return botsMoved;
 
   const foul = f.net || !inside(f.to, m.format) || (f.shot === "serve" && !serviceOK(m, f.to));
   const side = team(f.sender);

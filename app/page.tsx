@@ -80,7 +80,7 @@ const techniques = [
     icon: Footprints,
     name: "Di chuyển, Lướt & Thể lực",
     action: "Cần trái / WASD · Shift/Space Lướt",
-    text: "Đánh ~10 quả liên tiếp tốn thể lực, đứng yên tự hồi. Cố Lướt (8% TL) lúc 0% thể lực sẽ vấp ngã văng vợt lên trời — phải chạy tới nhặt lại!",
+    text: "Chạy & đánh liên tiếp làm giảm thể lực. Dưới 20% VĐV toát mồ hôi & chống tay thở gấp khi đứng yên; dưới 10% bấm Lướt (14% TL) sẽ vấp ngã văng vợt!",
   },
   {
     icon: Wind,
@@ -92,7 +92,7 @@ const techniques = [
     icon: Flame,
     name: "Đập cầu · Nộ & Tay cầm",
     action: "U/4 Đập thường / Nộ Smash · Tay cầm",
-    text: "Bấm Đập khi cầu cao (cầu thấp sẽ phản tạt ngang). Đầy 100% Nộ hồi đầy Thể lực & giữ vĩnh viễn tới khi tung Siêu Đập!",
+    text: "Bấm Đập khi cầu cao (cầu thấp sẽ phản tạt ngang). Đầy 100% Nộ hồi +30% Thể lực (vẫn tiêu hao TL bình thường) tới khi tung Nộ Smash!",
   },
 ];
 
@@ -195,6 +195,7 @@ export default function Game() {
   const [voiceDeafened, setVoiceDeafened] = useState(false);
   const [speakingSeats, setSpeakingSeats] = useState<boolean[]>([false, false, false, false]);
   const [pingMs, setPingMs] = useState<number | null>(null);
+  const [p2pPingMs, setP2pPingMs] = useState<number | null>(null);
   const [hud, setHud] = useState({
     rage: 0,
     rageActive: false,
@@ -213,6 +214,8 @@ export default function Game() {
   const wsRef = useRef<WebSocket | null>(null);
   const wsConnected = useRef(false);
   const p2pPosAt = useRef([0, 0, 0, 0]);
+  const p2pPeersOpenRef = useRef(0);
+  const lastWsPosAt = useRef(0);
   const lastUiKey = useRef("");
   const playedSoundSerial = useRef(-1);
   const lastPredictedSerial = useRef(-1);
@@ -364,7 +367,7 @@ export default function Game() {
   const handleP2PPacket = useCallback((pkt: P2PGamePacket) => {
     const live = matchRef.current;
     const r = roomRef.current;
-    if (!live || !r || pkt.seat === r.seat) return;
+    if (!live || !r || pkt.t === "ping" || pkt.t === "pong" || pkt.seat === r.seat) return;
     const now = Date.now() + serverOffset.current;
 
     if (pkt.t === "pos" && live.phase === "flight") {
@@ -634,6 +637,8 @@ export default function Game() {
     setMicMuted(true);
     setVoiceDeafened(false);
     setPingMs(null);
+    setP2pPingMs(null);
+    p2pPeersOpenRef.current = 0;
     speakingSeatsRef.current = [false, false, false, false];
     setSpeakingSeats([false, false, false, false]);
     setMode("lobby");
@@ -800,17 +805,24 @@ export default function Game() {
 
   useEffect(() => {
     if (mode !== "online") return;
+    let tickCount = 0;
     const id = setInterval(() => {
       const mgr = voiceMgr.current;
-      const flags = roomRef.current?.voice;
+      const r = roomRef.current;
       if (!mgr) return;
-      const next = mgr.getSpeakingSeats(flags);
+      const next = mgr.getSpeakingSeats(r?.voice);
       speakingSeatsRef.current = next;
       setSpeakingSeats((prev) =>
         prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] && prev[3] === next[3]
           ? prev
           : next,
       );
+      if (++tickCount % 12 === 0 && !document.hidden) {
+        mgr.pingPeers();
+        const stats = mgr.getP2pPingStats();
+        p2pPeersOpenRef.current = stats.openCount;
+        setP2pPingMs(stats.avgRttMs);
+      }
     }, 100);
     return () => clearInterval(id);
   }, [mode]);
@@ -904,18 +916,31 @@ export default function Game() {
 
   const handleLocalMove = useCallback(
     (pos: Point, vel: Point) => {
-      if (mode !== "online" || !roomRef.current) return;
-      const mySeat = roomRef.current.seat;
+      const r = roomRef.current;
+      if (mode !== "online" || !r) return;
+      const r3 = (n: number) => Math.round(n * 1000) / 1000;
+      const px = r3(pos.x);
+      const py = r3(pos.y);
+      const vx = r3(vel.x);
+      const vy = r3(vel.y);
       voiceMgr.current?.sendGamePacket({
         t: "pos",
-        seat: mySeat,
-        x: pos.x,
-        y: pos.y,
-        vx: vel.x,
-        vy: vel.y,
+        seat: r.seat,
+        x: px,
+        y: py,
+        vx,
+        vy,
       });
-      if (wsConnected.current && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ t: "pos", x: pos.x, y: pos.y, vx: vel.x, vy: vel.y }));
+      const remoteHumanCount = r.players.filter((filled, idx) => filled && idx !== r.seat).length;
+      const fullP2p = remoteHumanCount > 0 && p2pPeersOpenRef.current >= remoteHumanCount;
+      const wall = Date.now();
+      if (
+        wsConnected.current &&
+        wsRef.current?.readyState === WebSocket.OPEN &&
+        (!fullP2p || wall - lastWsPosAt.current >= 95)
+      ) {
+        lastWsPosAt.current = wall;
+        wsRef.current.send(JSON.stringify({ t: "pos", x: px, y: py, vx, vy }));
       }
     },
     [mode],
@@ -1287,13 +1312,15 @@ export default function Game() {
           ? "Văng vợt rồi! Chạy tới nhặt lại vợt!"
           : incomingSmash
             ? "Đối thủ Đập! Bấm Ve cầu để Phản đập!"
-            : rageActive
-              ? "ĐANG NỘ (Vô hạn TL): Đón cầu cao & bấm NỘ SMASH!"
-              : staminaVal <= 5
-                ? "Hết thể lực! Đứng yên hồi sức — cố Lướt sẽ ngã!"
-                : m.queued[seat]
-                  ? "Đã vào thế đánh"
-                  : ""
+            : staminaVal < 10
+              ? "Dưới 10% thể lực! Đứng yên thở gấp — cố Lướt sẽ ngã!"
+              : staminaVal <= 20
+                ? "Đang mệt (≤20%)! Đứng yên chống gối hồi sức nhanh!"
+                : rageActive
+                  ? "ĐANG NỘ: Đón cầu cao & bấm NỘ SMASH!"
+                  : m.queued[seat]
+                    ? "Đã vào thế đánh"
+                    : ""
         : m?.call || "";
 
   const canSwitchTheme =
@@ -1462,7 +1489,8 @@ export default function Game() {
           gamepadConnected={padState.connected}
           hideTouchControls={padState.touchHidden}
           isOnline={mode === "online"}
-          pingMs={pingMs}
+          pingMs={p2pPingMs ?? pingMs}
+          pingIsP2p={p2pPingMs !== null}
           hud={hudSettings}
           onUpdateHud={updateHudSettings}
           onResetHud={resetHudSettings}

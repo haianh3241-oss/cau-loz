@@ -93,6 +93,8 @@ img{-webkit-user-drag:none;user-drag:none}
 .pingbadge i{width:6px;height:6px;border-radius:50%;background:#79f28b;display:inline-block}
 .pingbadge.mid i{background:#ffd66b}
 .pingbadge.bad i{background:#ff7b7b}
+.pingbadge.p2p{border-color:#59d8e6;color:#b8f7ff}
+.pingbadge.p2p i{background:#52f2d2}
 .pingbadge.mid{color:#ffe6a1}
 .pingbadge.bad{color:#ffb3b3}
 .arcadecontrols.editing{background:#09110d70}

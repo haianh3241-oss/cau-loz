@@ -4,7 +4,9 @@ import {
   NET_HEIGHT,
   OVERHEAD_MIN_Z,
   advanceRoomMatch,
+  canReturn,
   canSmashNow,
+  defaultProfileForSeat,
   featherEase,
   flightPosition,
   hit,
@@ -105,39 +107,72 @@ test("Regular Smash drives steeply downward without ballooning, low Smash become
   assert.ok(mLow.flight.netZ < 0.12);
 });
 
-test("Stamina drains ~10 hits, rests back up, Rage refills 100% indefinitely until Jump Smash", () => {
+test("Tighter hitbox rejects distant reaches, shorter dash covers modest court distance, bots named Newbie", () => {
+  for (const s of [0, 1, 2, 3]) {
+    assert.equal(defaultProfileForSeat(s, true).name, "Newbie");
+  }
+
+  const m = serveTo({ x: 0.5, y: 0.25 }, 0.34, 0);
+  const seat = m.flight.receiver;
+  const tMid = m.flight.start + m.flight.duration * 0.78;
+  const pMid = flightPosition(m.flight, tMid);
+
+  // Standing 0.132 away without dashing is now OUT of normal reach (0.118 limit)
+  m.players[seat].pos = { x: pMid.x, y: clampOffsetY(pMid.y + 0.132) };
+  assert.equal(canReturn(m, seat, tMid), false);
+
+  // Moving within 0.10 reaches cleanly
+  m.players[seat].pos = { x: pMid.x, y: pMid.y + 0.095 };
+  assert.equal(canReturn(m, seat, tMid), true);
+
+  // Dash distance over 200ms is modest (< 0.16 units horizontally)
+  const startX = 0.5;
+  m.players[seat].pos = { x: startX, y: 0.78 };
+  m.players[seat].vel = { x: 0, y: 0 };
+  assert.equal(triggerDash(m, seat, { x: 1, y: 0 }, tMid), true);
+  for (let k = 0; k < 4; k++) movePlayerLocal(m, seat, { x: 1, y: 0 }, 50, tMid + 20 + k * 50, false);
+  const dashDist = Math.abs(m.players[seat].pos.x - startX) * 0.56;
+  assert.ok(dashDist > 0.05 && dashDist < 0.16, `Expected short dash 0.05..0.16, got ${dashDist.toFixed(3)}`);
+});
+
+function clampOffsetY(y) {
+  return Math.max(0.525, Math.min(1.02, y));
+}
+
+test("Stamina drains via running/hits, Rage restores +30% stamina without locking drain", () => {
   const m = serveTo({ x: 0.25, y: 0.25 }, 0.34, 0);
   const seat = m.flight.receiver;
   assert.equal(m.players[seat].stamina, 100);
 
-  // Dash costs 8 stamina
+  // Dash costs 14 stamina
   assert.equal(triggerDash(m, seat, { x: 0, y: -1 }, 100), true);
-  assert.equal(m.players[seat].stamina, 92);
+  assert.equal(m.players[seat].stamina, 86);
 
-  // Standing still recovers +16/sec across frames
-  for (let i = 0; i < 10; i++) movePlayerLocal(m, seat, { x: 0, y: 0 }, 60, 400 + i * 60, false);
+  // Standing still recovers +11/sec across frames
+  for (let i = 0; i < 30; i++) movePlayerLocal(m, seat, { x: 0, y: 0 }, 50, 400 + i * 50, false);
   assert.equal(m.players[seat].stamina, 100);
 
-  // Reaching 100 rage activates rageActive indefinitely + refills stamina 100%
+  // Reaching 100 rage activates rageActive + restores +30% stamina (NOT full 100%, NOT locked!)
   const tHigh = m.flight.start + m.flight.duration * 0.52;
   const pHigh = flightPosition(m.flight, tHigh);
   m.players[seat].pos = { x: pHigh.x, y: pHigh.y };
-  m.players[seat].stamina = 20;
-  m.players[seat].rage = 90;
+  m.players[seat].stamina = 45;
+  m.players[seat].rage = 94;
   assert.equal(hit(m, seat, { technique: "clear", aimX: 0 }, tHigh), null);
   assert.equal(m.players[seat].rageActive, true);
-  assert.equal(m.players[seat].stamina, 100);
+  // 45 - 13 (clear cost) + 30 (rage +30% restore) = 62
+  assert.equal(m.players[seat].stamina, 62);
 
-  // Dash during rageActive (after previous dash cooldown) costs 0 stamina
+  // Dash during rageActive STILL drains 14 stamina (62 -> 48)!
   assert.equal(triggerDash(m, seat, { x: 1, y: 0 }, tHigh + 1800), true);
-  assert.equal(m.players[seat].stamina, 100);
+  assert.equal(m.players[seat].stamina, 48);
 });
 
-test("Dashing at 0 stamina stumbles, flings racket, blocks hits until picked up", () => {
+test("Dashing below 10% stamina stumbles, flings racket, blocks hits until picked up", () => {
   const m = serveTo({ x: 0.25, y: 0.25 }, 0.34, 0);
   const seat = m.flight.receiver;
-  m.players[seat].stamina = 0;
-  m.players[seat].rageActive = false;
+  m.players[seat].stamina = 8;
+  m.players[seat].rageActive = true; // Still stumbles below 10% even with Rage active!
 
   assert.equal(triggerDash(m, seat, { x: 1, y: 0 }, 200), true);
   assert.ok(m.players[seat].stumbleUntil > 200);
@@ -154,7 +189,7 @@ test("Dashing at 0 stamina stumbles, flings racket, blocks hits until picked up"
   assert.equal(m.players[seat].droppedRacket, null);
 });
 
-test("Jump Smash requires active Rage + high shuttle and Miracle Block steals 35 Rage", () => {
+test("Jump Smash requires active Rage + high shuttle and Miracle Block steals 22 Rage", () => {
   const m = serveTo({ x: 0.25, y: 0.25 }, 0.34, 0);
   const seat = m.flight.receiver;
   const tHigh = m.flight.start + m.flight.duration * 0.52;
@@ -174,7 +209,7 @@ test("Jump Smash requires active Rage + high shuttle and Miracle Block steals 35
   const tBlock = m.flight.start + m.flight.duration * 0.78;
   assert.equal(hit(m, def, { technique: "backhand", aimX: 0 }, tBlock), null);
   assert.equal(m.flight.shot, "block");
-  assert.ok(m.players[def].rage >= 35);
+  assert.ok(m.players[def].rage >= 22 && m.players[def].rage < 35);
 });
 
 test("Late extreme sideline shot with low stamina can go Out and v2-to-v3 upgrade works", () => {
@@ -224,8 +259,8 @@ test("Lag compensation evaluates clientAt press time and advanceRoomMatch uses r
   const pAtClient = flightPosition(m.flight, clientAt);
   m.players[seat].pos = { x: pAtClient.x, y: pAtClient.y };
 
-  // Server receives hit 150ms later (past end + 135 would normally say "Cầu đã chạm sân")
-  const serverNow = end + 150;
+  // Server receives hit 90ms after landing (still within 95ms lag grace for clientAt)
+  const serverNow = end + 90;
   assert.equal(hit(m, seat, { technique: "clear", aimX: 0 }, serverNow, clientAt), null);
   assert.equal(m.phase, "flight");
   assert.equal(m.flight.sender, seat);
