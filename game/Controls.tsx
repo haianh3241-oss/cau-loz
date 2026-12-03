@@ -5,8 +5,6 @@ import {
   Flame,
   Footprints,
   Gamepad2,
-  Mic,
-  MicOff,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -55,11 +53,7 @@ type Props = {
   gamepadConnected: boolean;
   hideTouchControls: boolean;
   isOnline: boolean;
-  micMuted: boolean;
-  speaking: boolean;
   pingMs?: number | null;
-  onToggleMic?: () => void;
-  onPttChange?: (held: boolean) => void;
   onMoveChange: (dir: Point) => void;
   onDash: () => void;
   onTechnique: (t: Technique) => void;
@@ -86,11 +80,7 @@ export default function Controls({
   gamepadConnected,
   hideTouchControls,
   isOnline,
-  micMuted,
-  speaking,
   pingMs,
-  onToggleMic,
-  onPttChange,
   onMoveChange,
   onDash,
   onTechnique,
@@ -238,7 +228,7 @@ export default function Controls({
             </div>
           </div>
 
-          <div className="hudrighttools">
+          <div className={"hudrighttools" + (isOnline ? " online" : "")}>
             {isOnline && typeof pingMs === "number" && (
               <span
                 className={
@@ -249,30 +239,6 @@ export default function Controls({
                 <i />
                 {pingMs}ms
               </span>
-            )}
-            {isOnline && (
-              <button
-                type="button"
-                className={"micpill" + (!micMuted ? " on" : "") + (speaking ? " speaking" : "")}
-                aria-label={hud.ptt ? "Giữ để nói" : micMuted ? "Bật Micro" : "Tắt Micro"}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  if (hud.ptt) onPttChange?.(true);
-                  else onToggleMic?.();
-                }}
-                onPointerUp={(e) => {
-                  if (hud.ptt) {
-                    e.preventDefault();
-                    onPttChange?.(false);
-                  }
-                }}
-                onPointerCancel={() => {
-                  if (hud.ptt) onPttChange?.(false);
-                }}
-              >
-                {micMuted ? <MicOff size={13} /> : <Mic size={13} />}
-                <span>{hud.ptt ? (micMuted ? "Giữ nói" : "Đang nói") : micMuted ? "Tắt mic" : "Mic bật"}</span>
-              </button>
             )}
             {gamepadConnected && (
               <span className="padbadge" title="Đã kết nối tay cầm">

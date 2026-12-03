@@ -1462,12 +1462,8 @@ export default function Game() {
           gamepadConnected={padState.connected}
           hideTouchControls={padState.touchHidden}
           isOnline={mode === "online"}
-          micMuted={micMuted}
-          speaking={speakingSeats[seat] ?? false}
           pingMs={pingMs}
           hud={hudSettings}
-          onToggleMic={() => void toggleMic()}
-          onPttChange={(held) => void handlePtt(held)}
           onUpdateHud={updateHudSettings}
           onResetHud={resetHudSettings}
           onFinishEditHud={() => setEditingHud(false)}
@@ -1478,6 +1474,50 @@ export default function Game() {
           onTechnique={(t) => void playTechnique(t)}
           onCallout={handleCallout}
         />
+
+        {mode === "online" && !editingHud && (
+          <button
+            type="button"
+            className={
+              "quickmic " +
+              (micMuted ? "off" : "on") +
+              (!micMuted && (speakingSeats[seat] ?? false) ? " speaking" : "")
+            }
+            title={
+              hudSettings.ptt
+                ? "Giữ để nói (V)"
+                : micMuted
+                  ? "Mic đang tắt — Bấm để bật (M)"
+                  : "Mic đang bật — Bấm để tắt (M)"
+            }
+            aria-label={
+              hudSettings.ptt
+                ? micMuted
+                  ? "Giữ để nói"
+                  : "Đang nói"
+                : micMuted
+                  ? "Mic đang tắt, bấm để bật"
+                  : "Mic đang bật, bấm để tắt"
+            }
+            onPointerDown={(e) => {
+              e.preventDefault();
+              if (hudSettings.ptt) void handlePtt(true);
+              else void toggleMic();
+            }}
+            onPointerUp={(e) => {
+              if (hudSettings.ptt) {
+                e.preventDefault();
+                void handlePtt(false);
+              }
+            }}
+            onPointerCancel={() => {
+              if (hudSettings.ptt) void handlePtt(false);
+            }}
+          >
+            {micMuted ? <MicOff size={17} /> : <Mic size={17} />}
+            <span>{hudSettings.ptt ? (micMuted ? "GIỮ" : "NÓI") : micMuted ? "TẮT" : "BẬT"}</span>
+          </button>
+        )}
 
         {isMatch && overlay && (
           <div className="overlay">
@@ -1649,11 +1689,11 @@ export default function Game() {
                       <div className="rostertools">
                         <button
                           type="button"
-                          className={"roommic" + (!micMuted ? " on" : "")}
+                          className={"roommic " + (micMuted ? "off" : "on")}
                           onClick={() => void toggleMic()}
                         >
                           {micMuted ? <MicOff /> : <Mic />}
-                          {micMuted ? "Mic tắt" : "Mic bật"}
+                          {micMuted ? "Mic: Tắt" : "Mic: Bật"}
                         </button>
                         <span>
                           {visibleSeats.filter((i) => room.players[i]).length}/{visibleSeats.length}

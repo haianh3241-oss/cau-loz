@@ -82,15 +82,19 @@ img{-webkit-user-drag:none;user-drag:none}
 .playfield,.arcadecontrols,.touchpadrow,.joystick,.rightcluster{touch-action:none;overscroll-behavior:none}
 @media(max-width:650px),(hover:none) and (pointer:coarse){html:has(main.playing),body:has(main.playing){overflow:hidden;overscroll-behavior:none;touch-action:none;height:100dvh;position:fixed;inset:0;width:100%}}
 .hudrighttools{display:flex;align-items:center;gap:6px;margin-left:auto}
-.micpill{pointer-events:auto;display:inline-flex;align-items:center;gap:5px;background:#16231cee;border:1px solid #4d6150;color:#d6e3d1;font:700 11px var(--sans);padding:4px 9px;border-radius:999px;touch-action:none}
+.hudrighttools.online{margin-right:52px}
+.quickmic{position:absolute;top:8px;right:max(10px,env(safe-area-inset-right));z-index:5;width:42px;height:42px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font:900 8.5px var(--sans);letter-spacing:.3px;box-shadow:0 4px 14px #0007;touch-action:none;pointer-events:auto;transition:transform .12s,background .15s,border-color .15s}
+.quickmic:active{transform:scale(.92)}
+.quickmic.off{background:#451c22eb;border:1.8px solid #f26d6d;color:#ffd4d4}
+.quickmic.on{background:#184a28eb;border:1.8px solid #6ef597;color:#dcffe6}
+.quickmic.on::after{content:"";position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#6ef597;border:1.5px solid #102a19}
+.quickmic.speaking{border-color:#a2ffbe;box-shadow:0 0 14px #78e89e99;animation:speakPulse .9s infinite}
 .pingbadge{display:inline-flex;align-items:center;gap:4px;background:#15211bee;border:1px solid #3f5543;color:#bfe7b8;font:700 10px var(--mono);padding:3px 7px;border-radius:999px}
 .pingbadge i{width:6px;height:6px;border-radius:50%;background:#79f28b;display:inline-block}
 .pingbadge.mid i{background:#ffd66b}
 .pingbadge.bad i{background:#ff7b7b}
 .pingbadge.mid{color:#ffe6a1}
 .pingbadge.bad{color:#ffb3b3}
-.micpill.on{border-color:#78e89e;background:#1a3123e8;color:#d8ffe4}
-.micpill.speaking{border-color:#98ffb4;box-shadow:0 0 12px #78e89e88;animation:speakPulse .9s infinite}
 .arcadecontrols.editing{background:#09110d70}
 .hudeditbar{pointer-events:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#141e18f0;border:1px solid #65845d;border-radius:10px;padding:7px 10px;font:700 12px var(--sans);color:#e4f0dc}
 .hudeditbar>div{display:flex;gap:6px;flex-shrink:0}
@@ -108,6 +112,7 @@ img{-webkit-user-drag:none;user-drag:none}
 .rostertools{display:flex;align-items:center;gap:8px}
 .roommic{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;background:#242d26;border:1px solid #445547;color:#c9d3c8;font:700 11px var(--sans)}
 .roommic svg{width:12px;height:12px}
+.roommic.off{border-color:#e06c6c;background:#3a1d21;color:#ffd2d2}
 .roommic.on{border-color:#7be89e;background:#1e3526;color:#d6ffe3}
 .roster>div.talking{border-color:#88f7aa;box-shadow:0 0 10px #78e89e44}
 .voicebadge{display:inline-flex;align-items:center;color:#93e8ac}
@@ -186,6 +191,8 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none
   .roombtn{padding:0 8px;font-size:11px}
   .toolicon{padding:0 8px}
   .hudtip{max-width:86vw;bottom:auto;top:46px;font-size:10px;padding:3px 9px}
+  .quickmic{top:6px;right:max(8px,env(safe-area-inset-right));width:38px;height:38px;font-size:8px}
+  .hudrighttools.online{margin-right:44px}
 }
 @media(max-width:480px){
   .hudbar{gap:4px}
@@ -221,4 +228,6 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none
   .quickchats{display:none}
   .popoverbackdrop{justify-content:center;align-items:center}
   .wardrobepreview{width:104px;height:94px}
+  .quickmic{top:6px;right:max(10px,env(safe-area-inset-right));width:36px;height:36px;font-size:7.5px}
+  .hudrighttools.online{margin-right:42px}
 }
