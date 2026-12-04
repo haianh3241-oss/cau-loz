@@ -37,11 +37,15 @@ type PeerState = {
   queue: Promise<void>;
   sender: RTCRtpSender | null;
   rttMs: number | null;
+  iceTimer: ReturnType<typeof setTimeout> | null;
+  iceRestarts: number;
 };
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun.nextcloud.com:443" },
 ];
 
 export class VoiceManager {
@@ -151,6 +155,16 @@ export class VoiceManager {
 
   private wireDataChannel(entry: PeerState, dc: RTCDataChannel) {
     entry.dc = dc;
+    dc.onopen = () => {
+      if (entry.iceTimer) {
+        clearTimeout(entry.iceTimer);
+        entry.iceTimer = null;
+      }
+      entry.iceRestarts = 0;
+      try {
+        dc.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+      } catch {}
+    };
     dc.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
       try {
@@ -178,6 +192,20 @@ export class VoiceManager {
     };
   }
 
+  private scheduleIceWatch(entry: PeerState, delayMs: number) {
+    if (entry.iceTimer) clearTimeout(entry.iceTimer);
+    entry.iceTimer = setTimeout(() => {
+      entry.iceTimer = null;
+      if (entry.dc?.readyState === "open" || entry.pc.signalingState === "closed") return;
+      if (entry.iceRestarts < 3) {
+        entry.iceRestarts++;
+        try {
+          entry.pc.restartIce();
+        } catch {}
+      }
+    }, delayMs);
+  }
+
   private createPeer(peerSeat: number): PeerState {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const audio = document.createElement("audio");
@@ -198,6 +226,8 @@ export class VoiceManager {
       queue: Promise.resolve(),
       sender: null,
       rttMs: null,
+      iceTimer: null,
+      iceRestarts: 0,
     };
 
     if (this.mySeat < peerSeat) {
@@ -210,11 +240,10 @@ export class VoiceManager {
       }
     };
 
+    // Only attach audio track if local mic is active (avoids iOS Safari mDNS/ICE stalls for DataChannel-only games)
     const track = this.localStream?.getAudioTracks()[0];
     if (track && this.localStream) {
       entry.sender = pc.addTrack(track, this.localStream);
-    } else {
-      pc.addTransceiver("audio", { direction: "recvonly" });
     }
 
     pc.onicecandidate = (ev) => {
@@ -249,11 +278,26 @@ export class VoiceManager {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "failed") {
-        pc.restartIce();
+      const st = pc.iceConnectionState;
+      if (st === "connected" || st === "completed") {
+        if (entry.iceTimer) {
+          clearTimeout(entry.iceTimer);
+          entry.iceTimer = null;
+        }
+        entry.iceRestarts = 0;
+      } else if (st === "failed") {
+        if (entry.iceRestarts < 3) {
+          entry.iceRestarts++;
+          pc.restartIce();
+        }
+      } else if (st === "disconnected") {
+        this.scheduleIceWatch(entry, 2500);
+      } else if (st === "checking") {
+        this.scheduleIceWatch(entry, 5500);
       }
     };
 
+    this.scheduleIceWatch(entry, 5500);
     this.peers.set(peerSeat, entry);
     return entry;
   }
@@ -261,6 +305,10 @@ export class VoiceManager {
   private closePeer(peerSeat: number) {
     const entry = this.peers.get(peerSeat);
     if (!entry) return;
+    if (entry.iceTimer) {
+      clearTimeout(entry.iceTimer);
+      entry.iceTimer = null;
+    }
     try {
       entry.dc?.close();
     } catch {}
@@ -268,6 +316,17 @@ export class VoiceManager {
     entry.audio.srcObject = null;
     entry.audio.remove();
     this.peers.delete(peerSeat);
+  }
+
+  nudgePeer(peerSeat: number) {
+    const entry = this.peers.get(peerSeat);
+    if (!entry || entry.dc?.readyState === "open") return;
+    if (this.mySeat < peerSeat && entry.pc.signalingState === "stable" && entry.iceRestarts < 3) {
+      entry.iceRestarts++;
+      try {
+        entry.pc.restartIce();
+      } catch {}
+    }
   }
 
   sendGamePacket(pkt: P2PGamePacket): boolean {

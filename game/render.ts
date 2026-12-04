@@ -1274,15 +1274,30 @@ function drawLimbChain(
   outline: string,
   shade: string,
   skin: string,
+  lowFx = false,
 ) {
   line(g, pts, outline, width + 2.2);
-  line(g, pts, shade, width + 0.3);
-  line(
-    g,
-    pts.map((v, idx) => (idx % 2 === 0 ? v - 0.55 : v - 0.35)),
-    skin,
-    Math.max(1.5, width - 1.8),
-  );
+  line(g, pts, lowFx ? skin : shade, width + 0.3);
+  if (!lowFx) {
+    line(
+      g,
+      pts.map((v, idx) => (idx % 2 === 0 ? v - 0.55 : v - 0.35)),
+      skin,
+      Math.max(1.5, width - 1.8),
+    );
+  }
+}
+
+const NAME_WIDTH_CACHE = new Map<string, number>();
+
+function getCachedTextWidth(g: G, text: string): number {
+  let w = NAME_WIDTH_CACHE.get(text);
+  if (w === undefined) {
+    w = g.measureText(text).width;
+    if (NAME_WIDTH_CACHE.size > 100) NAME_WIDTH_CACHE.clear();
+    NAME_WIDTH_CACHE.set(text, w);
+  }
+  return w;
 }
 
 type AthleteAnimState = {
@@ -1333,6 +1348,7 @@ function drawAthlete(
   callout?: string,
   landscapeShort = false,
   anim?: AthleteAnimState,
+  lowFx = false,
 ) {
   const lime = i < 2;
   const teamCol = lime ? "#b8f26b" : "#f596c7";
@@ -1541,6 +1557,7 @@ function drawAthlete(
         outline,
         shade,
         skin,
+        lowFx,
       );
 
       const footAngle = Math.atan2(legIK.ey - legIK.jy, legIK.ex - legIK.jx) - Math.PI * 0.5;
@@ -1661,7 +1678,7 @@ function drawAthlete(
     const rkArmIK = solveTwoBoneIK(rkShX, rkShY, wristX, wristY, 8.2, 8.0, rkBend);
 
     const drawOffArm = () => {
-      drawLimbChain(g, [offShX, offShY, offArmIK.jx, offArmIK.jy, offArmIK.ex, offArmIK.ey], 5.1, outline, shade, skin);
+      drawLimbChain(g, [offShX, offShY, offArmIK.jx, offArmIK.jy, offArmIK.ex, offArmIK.ey], 5.1, outline, shade, skin, lowFx);
       oval(g, offArmIK.ex, offArmIK.ey, 2.2, 2.2, skin);
     };
 
@@ -1679,7 +1696,7 @@ function drawAthlete(
               : dir * (0.68 + 1.5 * swing + (isMoving ? Math.sin(t) * 0.08 : 0));
 
     const drawRacketArmAndRacket = () => {
-      drawLimbChain(g, [rkShX, rkShY, rkArmIK.jx, rkArmIK.jy, rkArmIK.ex, rkArmIK.ey], 5.3, outline, shade, skin);
+      drawLimbChain(g, [rkShX, rkShY, rkArmIK.jx, rkArmIK.jy, rkArmIK.ex, rkArmIK.ey], 5.3, outline, shade, skin, lowFx);
       line(g, [rkArmIK.ex - 1.5 * dir, rkArmIK.ey + 0.8, rkArmIK.ex, rkArmIK.ey - 0.4], "#f5e8c8", 3.4);
       if (hasRacket) {
         drawRacket(g, rkArmIK.ex, rkArmIK.ey, racketAngle, rkMeta.frame, rkMeta.grip);
@@ -1838,7 +1855,7 @@ function drawAthlete(
   // Crisp Nameplate above every player's head (always stays level & clear)
   const displayName = (profile.name || (own ? "Bạn" : "Newbie")).slice(0, 14);
   g.font = "bold 9px Arial, sans-serif";
-  const nameTextW = g.measureText(displayName).width;
+  const nameTextW = getCachedTextWidth(g, displayName);
   const micPad = speaking ? 11 : 0;
   const pillW = Math.max(28, nameTextW + 12 + micPad);
   const pillY = stumbling ? -30 : -67 - jumpPx / s - bounce + crouch + pant * 2.5;
@@ -2555,6 +2572,7 @@ export function render(
   dpr = 1,
   smoothPositions?: Point[],
   profilesOverride?: PlayerProfile[],
+  lowFx = false,
 ) {
   const theme: CourtTheme = themeOverride ?? m?.theme ?? "garden";
   const format: MatchFormat = m?.format ?? formatOverride;
@@ -2589,8 +2607,10 @@ export function render(
     drawStaticAtmosphere(g, cam, theme);
   }
 
-  // Smooth ambient motion per theme (clouds, petals, sunbeams, swallows, arena dust motes)
-  drawAmbientScenery(g, cam, theme, clock, excitedFlash);
+  // Smooth ambient motion per theme (automatically skipped in lowFx mode to lock 60FPS)
+  if (!lowFx) {
+    drawAmbientScenery(g, cam, theme, clock, excitedFlash);
+  }
 
   // Compute Rooftop alternating Dog & Cat schedule (32s cycle)
   let dogPos: { x: number; y: number; walking: boolean; dir: 1 | -1 } | null = null;
@@ -2764,6 +2784,7 @@ export function render(
       v.callout,
       cam.landscapeShort,
       v.anim,
+      lowFx,
     );
 
   athletes.filter((v) => v.locY < 0.5).forEach(drawOne);

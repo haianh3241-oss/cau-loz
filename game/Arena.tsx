@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import {
   movePlayerLocal,
   stepRemotePlayer,
@@ -36,7 +36,7 @@ type Props = {
   onMatchEvent?: (ev: MatchEvent) => void;
 };
 
-export default function Arena(props: Props) {
+function Arena(props: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const live = useRef(props);
 
@@ -63,7 +63,9 @@ export default function Arena(props: Props) {
       const r = el.getBoundingClientRect();
       w = Math.max(1, r.width);
       h = Math.max(1, r.height);
-      const maxDpr = live.current.graphics === "sharp" ? 2.2 : 1.5;
+      const isMobile =
+        window.innerWidth <= 950 || !!window.matchMedia?.("(pointer: coarse)").matches;
+      const maxDpr = live.current.graphics === "sharp" ? 2.2 : isMobile ? 1.25 : 1.5;
       dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
       el.width = Math.round(w * dpr);
       el.height = Math.round(h * dpr);
@@ -86,6 +88,8 @@ export default function Arena(props: Props) {
     };
 
     let lastFrameMs = performance.now();
+    let avgFrameMs = 16.6;
+    let lowFx = false;
     let padReportAt = 0;
     let lastMoveSentAt = 0;
     let lastSentVel: Point = { x: 0, y: 0 };
@@ -110,6 +114,9 @@ export default function Arena(props: Props) {
       const dtMs = Math.min(50, Math.max(4, ms - lastFrameMs));
       lastFrameMs = ms;
       if (document.hidden) return;
+      avgFrameMs = avgFrameMs * 0.9 + dtMs * 0.1;
+      if (!lowFx && avgFrameMs > 21) lowFx = true;
+      else if (lowFx && avgFrameMs < 17.5) lowFx = false;
 
       const p = live.current;
       if (p.graphics !== lastGfx) {
@@ -249,6 +256,7 @@ export default function Arena(props: Props) {
         dpr,
         m ? smoothPositions : undefined,
         p.profiles,
+        lowFx,
       );
     };
 
@@ -328,3 +336,5 @@ export default function Arena(props: Props) {
     </div>
   );
 }
+
+export default memo(Arena);

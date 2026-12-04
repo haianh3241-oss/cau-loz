@@ -1,5 +1,5 @@
 "use client";
-import { useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import {
   Check,
   Flame,
@@ -41,20 +41,20 @@ type Props = {
   editing: boolean;
   hud: HudSettings;
   isServe: boolean;
-  rage: number;
   rageActive: boolean;
-  stamina: number;
+  staminaTier: 0 | 1 | 2;
+  dashReady: boolean;
+  hudLiveRef: React.RefObject<{ stamina: number; rage: number; dashCoolRatio: number }>;
   canJumpSmash: boolean;
   backhandHot: boolean;
   incomingSmash: boolean;
   hasNoRacket: boolean;
   stumbling: boolean;
-  dashCooldownRatio: number;
   gamepadConnected: boolean;
   hideTouchControls: boolean;
   isOnline: boolean;
   pingMs?: number | null;
-  pingIsP2p?: boolean;
+  pingMode?: "p2p" | "ws" | "http";
   onMoveChange: (dir: Point) => void;
   onDash: () => void;
   onTechnique: (t: Technique) => void;
@@ -64,25 +64,25 @@ type Props = {
   onFinishEditHud: () => void;
 };
 
-export default function Controls({
+function Controls({
   active,
   editing,
   hud,
   isServe,
-  rage,
   rageActive,
-  stamina,
+  staminaTier,
+  dashReady: dashReadyProp,
+  hudLiveRef,
   canJumpSmash,
   backhandHot,
   incomingSmash,
   hasNoRacket,
   stumbling,
-  dashCooldownRatio,
   gamepadConnected,
   hideTouchControls,
   isOnline,
   pingMs,
-  pingIsP2p,
+  pingMode = "ws",
   onMoveChange,
   onDash,
   onTechnique,
@@ -93,6 +93,12 @@ export default function Controls({
 }: Props) {
   const joyRef = useRef<HTMLDivElement>(null);
   const knobRef = useRef<HTMLDivElement>(null);
+  const stamFillRef = useRef<HTMLDivElement>(null);
+  const stamTextRef = useRef<HTMLElement>(null);
+  const rageFillRef = useRef<HTMLDivElement>(null);
+  const rageTextRef = useRef<HTMLElement>(null);
+  const smashBtnRef = useRef<HTMLButtonElement>(null);
+  const dashCoolRef = useRef<HTMLElement>(null);
   const joyBox = useRef<{ cx: number; cy: number; maxR: number } | null>(null);
   const pointerId = useRef<number | null>(null);
   const dragState = useRef<{
@@ -102,6 +108,36 @@ export default function Controls({
     startY: number;
     orig: HudOffset;
   } | null>(null);
+
+  // Zero-rerender DOM-only sync for stamina, rage & dash cooldown bars
+  useEffect(() => {
+    if (!active && !editing) return;
+    const syncDom = () => {
+      const live = hudLiveRef.current;
+      const stamPct = Math.round(Math.max(0, Math.min(100, live.stamina)));
+      const ragePct = rageActive ? 100 : Math.round(Math.max(0, Math.min(100, live.rage)));
+      if (stamFillRef.current) stamFillRef.current.style.width = `${stamPct}%`;
+      if (stamTextRef.current) {
+        stamTextRef.current.textContent =
+          stamPct < 10 ? `NGÃ ${stamPct}%` : stamPct <= 20 ? `MỆT ${stamPct}%` : `${stamPct}%`;
+      }
+      if (rageFillRef.current) rageFillRef.current.style.width = `${ragePct}%`;
+      if (rageTextRef.current) {
+        rageTextRef.current.textContent = rageActive
+          ? canJumpSmash
+            ? "NỘ SMASH!"
+            : "ĐANG NỘ"
+          : `${ragePct}%`;
+      }
+      if (smashBtnRef.current) smashBtnRef.current.style.setProperty("--rage", `${ragePct}%`);
+      if (dashCoolRef.current) {
+        dashCoolRef.current.style.height = `${Math.round(live.dashCoolRatio * 100)}%`;
+      }
+    };
+    syncDom();
+    const id = setInterval(syncDom, 75);
+    return () => clearInterval(id);
+  }, [active, editing, hudLiveRef, rageActive, canJumpSmash]);
 
   if (!active && !editing) return null;
 
@@ -174,11 +210,9 @@ export default function Controls({
     if (dragState.current?.pid === e.pointerId) dragState.current = null;
   };
 
-  const ragePct = rageActive ? 100 : Math.round(Math.max(0, Math.min(100, rage)));
-  const stamPct = Math.round(Math.max(0, Math.min(100, stamina)));
-  const tired = stamPct <= 20;
-  const critical = stamPct < 10;
-  const dashReady = dashCooldownRatio <= 0.01 && !stumbling;
+  const tired = staminaTier <= 1;
+  const critical = staminaTier === 0;
+  const dashReady = dashReadyProp && !stumbling;
 
   const clusterStyle = (off: HudOffset): React.CSSProperties => ({
     transform: `translate(${off.x}px, ${off.y}px) scale(${hud.scale})`,
@@ -210,24 +244,24 @@ export default function Controls({
           <div className="hudmeters">
             <div
               className={"staminapill" + (tired ? " low" : "")}
-              aria-label={`Thể lực ${stamPct}%`}
+              aria-label="Thể lực"
             >
               <Zap size={13} />
               <div className="staminatrack">
-                <div className="staminafill" style={{ width: `${stamPct}%` }} />
+                <div ref={stamFillRef} className="staminafill" style={{ width: "100%" }} />
               </div>
-              <b>{critical ? `NGÃ ${stamPct}%` : tired ? `MỆT ${stamPct}%` : `${stamPct}%`}</b>
+              <b ref={stamTextRef}>{critical ? "NGÃ" : tired ? "MỆT" : "100%"}</b>
             </div>
 
             <div
               className={"ragepill" + (rageActive ? " full" : "")}
-              aria-label={`Thanh Nộ ${ragePct}%`}
+              aria-label="Thanh Nộ"
             >
               <Flame size={13} />
               <div className="ragetrack">
-                <div className="ragefill" style={{ width: `${ragePct}%` }} />
+                <div ref={rageFillRef} className="ragefill" style={{ width: "0%" }} />
               </div>
-              <b>{rageActive ? (canJumpSmash ? "NỘ SMASH!" : "ĐANG NỘ") : `${ragePct}%`}</b>
+              <b ref={rageTextRef}>{rageActive ? (canJumpSmash ? "NỘ SMASH!" : "ĐANG NỘ") : "0%"}</b>
             </div>
           </div>
 
@@ -235,14 +269,20 @@ export default function Controls({
             {isOnline && typeof pingMs === "number" && (
               <span
                 className={
-                  "pingbadge" +
-                  (pingIsP2p ? " p2p" : "") +
-                  (pingMs > 140 ? " bad" : pingMs > 80 ? " mid" : "")
+                  "pingbadge " +
+                  pingMode +
+                  (pingMode !== "http" && pingMs > 140 ? " bad" : pingMode !== "http" && pingMs > 80 ? " mid" : "")
                 }
-                title={pingIsP2p ? "Kết nối trực tiếp P2P UDP" : "Độ trễ qua máy chủ"}
+                title={
+                  pingMode === "p2p"
+                    ? "Kết nối trực tiếp P2P UDP"
+                    : pingMode === "http"
+                      ? "HTTP dự phòng — đang thử nối lại WebSocket"
+                      : "Độ trễ qua máy chủ WebSocket"
+                }
               >
                 <i />
-                {pingIsP2p ? `P2P ${pingMs}ms` : `${pingMs}ms`}
+                {pingMode === "p2p" ? `P2P ${pingMs}ms` : pingMode === "http" ? `HTTP ${pingMs}ms` : `WS ${pingMs}ms`}
               </span>
             )}
             {gamepadConnected && (
@@ -351,8 +391,9 @@ export default function Controls({
               <span>{tired ? "Cố lướt" : "Lướt"}</span>
               {!dashReady && !editing && (
                 <i
+                  ref={dashCoolRef}
                   className="coolfill"
-                  style={{ height: `${Math.round(dashCooldownRatio * 100)}%` }}
+                  style={{ height: "100%" }}
                 />
               )}
             </button>
@@ -369,13 +410,14 @@ export default function Controls({
             onPointerCancel={endDrag}
           >
             <button
+              ref={smashBtnRef}
               type="button"
               className={
                 "actbtn smash unlocked" +
                 (rageActive ? " charged" : "") +
                 (canJumpSmash ? " hot" : "")
               }
-              style={{ "--rage": `${ragePct}%` } as React.CSSProperties}
+              style={{ "--rage": "0%" } as React.CSSProperties}
               disabled={editing || isServe || hasNoRacket || stumbling}
               aria-label={rageActive ? "Nộ Jump Smash" : "Đập cầu"}
               onPointerDown={(e) => {
@@ -444,3 +486,5 @@ export default function Controls({
     </div>
   );
 }
+
+export default memo(Controls);

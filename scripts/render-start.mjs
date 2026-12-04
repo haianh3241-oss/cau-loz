@@ -67,6 +67,15 @@ wss.on("connection", (ws, req) => {
         if (res.status === 200) {
           subClient.seat = res.body.seat;
           sendJson({ t: "room", ...res.body });
+          const subs = hub.subs.get(code);
+          if (subs) {
+            const readyPkt = JSON.stringify({ t: "peer_ready", seat: subClient.seat });
+            for (const other of subs) {
+              if (other !== subClient && other.ws.readyState === 1) {
+                other.ws.send(readyPkt);
+              }
+            }
+          }
         } else {
           sendJson({ t: "err", status: res.status, error: res.body?.error });
         }

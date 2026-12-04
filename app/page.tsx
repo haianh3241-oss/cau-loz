@@ -196,18 +196,28 @@ export default function Game() {
   const [speakingSeats, setSpeakingSeats] = useState<boolean[]>([false, false, false, false]);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [p2pPingMs, setP2pPingMs] = useState<number | null>(null);
-  const [hud, setHud] = useState({
-    rage: 0,
+  const [wsLive, setWsLive] = useState(false);
+  const [hud, setHud] = useState<{
+    rageActive: boolean;
+    staminaTier: 0 | 1 | 2;
+    dashReady: boolean;
+    canSmash: boolean;
+    backhandHot: boolean;
+    incomingSmash: boolean;
+    hasNoRacket: boolean;
+    stumbling: boolean;
+  }>({
     rageActive: false,
-    stamina: 100,
+    staminaTier: 2,
+    dashReady: true,
     canSmash: false,
     backhandHot: false,
     incomingSmash: false,
     hasNoRacket: false,
     stumbling: false,
-    dashCoolRatio: 0,
   });
 
+  const hudLiveRef = useRef({ stamina: 100, rage: 0, dashCoolRatio: 0 });
   const session = useRef("");
   const serverOffset = useRef(0);
   const bestRtt = useRef(9999);
@@ -273,28 +283,34 @@ export default function Game() {
     const hasNoRacket = !!p?.droppedRacket;
     const stumbling = !!p && now < p.stumbleUntil;
     const dashCoolRatio =
-      p && p.dashCooldown > now ? Math.min(1, (p.dashCooldown - now) / 1650) : 0;
+      p && p.dashCooldown > now ? Math.min(1, (p.dashCooldown - now) / 1450) : 0;
+
+    hudLiveRef.current.stamina = stamina;
+    hudLiveRef.current.rage = rage;
+    hudLiveRef.current.dashCoolRatio = dashCoolRatio;
+
+    const staminaTier: 0 | 1 | 2 = stamina < 10 ? 0 : stamina <= 20 ? 1 : 2;
+    const dashReady = dashCoolRatio <= 0.01;
+
     setHud((prev) =>
-      prev.rage === rage &&
       prev.rageActive === rageActive &&
-      Math.round(prev.stamina) === Math.round(stamina) &&
+      prev.staminaTier === staminaTier &&
+      prev.dashReady === dashReady &&
       prev.canSmash === canSmash &&
       prev.backhandHot === backhandHot &&
       prev.incomingSmash === incomingSmash &&
       prev.hasNoRacket === hasNoRacket &&
-      prev.stumbling === stumbling &&
-      Math.abs(prev.dashCoolRatio - dashCoolRatio) < 0.04
+      prev.stumbling === stumbling
         ? prev
         : {
-            rage,
             rageActive,
-            stamina,
+            staminaTier,
+            dashReady,
             canSmash,
             backhandHot,
             incomingSmash,
             hasNoRacket,
             stumbling,
-            dashCoolRatio,
           },
     );
   }, []);
@@ -474,7 +490,7 @@ export default function Game() {
         data.match.players[data.seat].vel = prev.players[data.seat].vel;
         const nowWall = Date.now();
         for (let i = 0; i < 4; i++) {
-          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 95) {
+          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 400) {
             data.match.players[i].pos = prev.players[i].pos;
             data.match.players[i].vel = prev.players[i].vel;
           }
@@ -638,6 +654,7 @@ export default function Game() {
     setVoiceDeafened(false);
     setPingMs(null);
     setP2pPingMs(null);
+    setWsLive(false);
     p2pPeersOpenRef.current = 0;
     speakingSeatsRef.current = [false, false, false, false];
     setSpeakingSeats([false, false, false, false]);
@@ -660,92 +677,129 @@ export default function Game() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let pingTimer: ReturnType<typeof setInterval>;
+    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let backoffMs = 600;
+    let lastPongAt = Date.now();
     const c = room.code;
     const g = generation.current;
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    try {
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
-      wsRef.current = ws;
 
-      ws.onopen = () => {
-        if (cancelled) {
-          ws.close();
-          return;
-        }
-        wsConnected.current = true;
-        ws.send(JSON.stringify({ t: "auth", code: c, key: session.current }));
-        ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
-        pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN && !document.hidden) {
-            ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+    const connectWs = () => {
+      if (cancelled || generation.current !== g) return;
+      clearInterval(pingTimer);
+      try {
+        const ws = new WebSocket(`${proto}//${location.host}/ws`);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          if (cancelled || generation.current !== g) {
+            ws.close();
+            return;
           }
-        }, 1800);
-      };
-
-      ws.onmessage = (ev) => {
-        if (cancelled || generation.current !== g) return;
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        if (msg.t === "pong" && typeof msg.ts === "number" && typeof msg.now === "number") {
-          const rtt = Math.max(2, Date.now() - msg.ts);
-          setPingMs((prev) => (prev === null ? Math.round(rtt) : Math.round(prev * 0.6 + rtt * 0.4)));
-          updateClockOffset(msg.now, rtt);
-          return;
-        }
-        if (msg.t === "pos" && typeof msg.seat === "number") {
-          const live = matchRef.current;
-          const r = roomRef.current;
-          if (
-            live &&
-            r &&
-            msg.seat !== r.seat &&
-            live.phase === "flight" &&
-            Date.now() - p2pPosAt.current[msg.seat] > 100
-          ) {
-            const ps = live.players[msg.seat];
-            if (ps) {
-              ps.pos = { x: Number(msg.x), y: Number(msg.y) };
-              ps.vel = { x: Number(msg.vx), y: Number(msg.vy) };
+          backoffMs = 600;
+          lastPongAt = Date.now();
+          wsConnected.current = true;
+          setWsLive(true);
+          ws.send(JSON.stringify({ t: "auth", code: c, key: session.current }));
+          ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+          pingTimer = setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            if (!document.hidden && Date.now() - lastPongAt > 5500) {
+              try {
+                ws.close();
+              } catch {}
+              return;
             }
-          }
-          return;
-        }
-        if (msg.t === "sig" && msg.signal) {
-          const cur = roomRef.current;
-          if (cur) {
-            syncVoice({ ...cur, signals: [msg.signal as VoiceSignal] });
-          }
-          return;
-        }
-        if (msg.t === "err") {
-          if ([403, 404].includes(Number(msg.status) || 0)) {
-            reset();
-            setError(String(msg.error || "Mất kết nối phòng."));
-          }
-          return;
-        }
-        if (msg.t === "room") {
-          const roomMsg = msg as unknown as Room;
-          apply(roomMsg, 0);
-          if (roomMsg.hint) notice(roomMsg.hint);
-        }
-      };
+            if (!document.hidden) {
+              ws.send(JSON.stringify({ t: "ping", ts: Date.now() }));
+            }
+          }, 1800);
+        };
 
-      ws.onerror = () => {
+        ws.onmessage = (ev) => {
+          if (cancelled || generation.current !== g) return;
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          if (msg.t === "pong" && typeof msg.ts === "number" && typeof msg.now === "number") {
+            lastPongAt = Date.now();
+            const rtt = Math.max(2, lastPongAt - msg.ts);
+            setPingMs((prev) => (prev === null ? Math.round(rtt) : Math.round(prev * 0.6 + rtt * 0.4)));
+            updateClockOffset(msg.now, rtt);
+            return;
+          }
+          if (msg.t === "pos" && typeof msg.seat === "number") {
+            const live = matchRef.current;
+            const r = roomRef.current;
+            if (
+              live &&
+              r &&
+              msg.seat !== r.seat &&
+              live.phase === "flight" &&
+              Date.now() - p2pPosAt.current[msg.seat] > 400
+            ) {
+              const ps = live.players[msg.seat];
+              if (ps) {
+                ps.pos = { x: Number(msg.x), y: Number(msg.y) };
+                ps.vel = { x: Number(msg.vx), y: Number(msg.vy) };
+              }
+            }
+            return;
+          }
+          if (msg.t === "peer_ready" && typeof msg.seat === "number") {
+            voiceMgr.current?.nudgePeer(msg.seat);
+            return;
+          }
+          if (msg.t === "sig" && msg.signal) {
+            const cur = roomRef.current;
+            if (cur) {
+              syncVoice({ ...cur, signals: [msg.signal as VoiceSignal] });
+            }
+            return;
+          }
+          if (msg.t === "err") {
+            if ([403, 404].includes(Number(msg.status) || 0)) {
+              reset();
+              setError(String(msg.error || "Mất kết nối phòng."));
+            }
+            return;
+          }
+          if (msg.t === "room") {
+            const roomMsg = msg as unknown as Room;
+            apply(roomMsg, 0);
+            if (roomMsg.hint) notice(roomMsg.hint);
+          }
+        };
+
+        ws.onerror = () => {
+          wsConnected.current = false;
+        };
+        ws.onclose = () => {
+          wsConnected.current = false;
+          setWsLive(false);
+          clearInterval(pingTimer);
+          if (!cancelled && generation.current === g) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connectWs, backoffMs);
+            backoffMs = Math.min(4000, backoffMs * 2);
+          }
+        };
+      } catch {
         wsConnected.current = false;
-      };
-      ws.onclose = () => {
-        wsConnected.current = false;
-        clearInterval(pingTimer);
-      };
-    } catch {
-      wsConnected.current = false;
-    }
+        setWsLive(false);
+        if (!cancelled && generation.current === g) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connectWs, backoffMs);
+          backoffMs = Math.min(4000, backoffMs * 2);
+        }
+      }
+    };
+
+    connectWs();
 
     const poll = async () => {
       const t = Date.now();
@@ -794,8 +848,10 @@ export default function Game() {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      clearTimeout(reconnectTimer);
       clearInterval(pingTimer);
       wsConnected.current = false;
+      setWsLive(false);
       try {
         wsRef.current?.close();
       } catch {}
@@ -867,14 +923,13 @@ export default function Game() {
       const prevPhase = game.phase;
       step(game, now, [false, true, true, true], dtMs);
 
-      if (
-        game.serial !== prevSerial ||
-        game.phase !== prevPhase ||
-        now - lastHudSync.current > 75
-      ) {
+      if (game.serial !== prevSerial || game.phase !== prevPhase) {
         lastHudSync.current = now;
         refreshHud(game, 0, now);
         setPractice({ ...game, score: [...game.score] });
+      } else if (now - lastHudSync.current > 75) {
+        lastHudSync.current = now;
+        refreshHud(game, 0, now);
       }
     },
     [mode, dialog, editingHud, roomOpen, refreshHud],
@@ -1277,15 +1332,14 @@ export default function Game() {
     reset();
   }
 
-  const rageVal = hud.rage;
   const rageActive = hud.rageActive;
-  const staminaVal = hud.stamina;
+  const staminaTier = hud.staminaTier;
+  const dashReady = hud.dashReady;
   const smashReady = hud.canSmash;
   const bhHot = hud.backhandHot;
   const incomingSmash = hud.incomingSmash;
   const hasNoRacket = hud.hasNoRacket;
   const stumbling = hud.stumbling;
-  const dashCoolRatio = hud.dashCoolRatio;
 
   const overlay =
     m?.phase === "over"
@@ -1312,9 +1366,9 @@ export default function Game() {
           ? "Văng vợt rồi! Chạy tới nhặt lại vợt!"
           : incomingSmash
             ? "Đối thủ Đập! Bấm Ve cầu để Phản đập!"
-            : staminaVal < 10
+            : staminaTier === 0
               ? "Dưới 10% thể lực! Đứng yên thở gấp — cố Lướt sẽ ngã!"
-              : staminaVal <= 20
+              : staminaTier === 1
                 ? "Đang mệt (≤20%)! Đứng yên chống gối hồi sức nhanh!"
                 : rageActive
                   ? "ĐANG NỘ: Đón cầu cao & bấm NỘ SMASH!"
@@ -1477,20 +1531,20 @@ export default function Game() {
           active={isMatch && m?.phase !== "over"}
           editing={editingHud}
           isServe={m?.phase === "serve"}
-          rage={rageVal}
           rageActive={rageActive}
-          stamina={staminaVal}
+          staminaTier={staminaTier}
+          dashReady={dashReady}
+          hudLiveRef={hudLiveRef}
           canJumpSmash={smashReady}
           backhandHot={bhHot}
           incomingSmash={incomingSmash}
           hasNoRacket={hasNoRacket}
           stumbling={stumbling}
-          dashCooldownRatio={dashCoolRatio}
           gamepadConnected={padState.connected}
           hideTouchControls={padState.touchHidden}
           isOnline={mode === "online"}
           pingMs={p2pPingMs ?? pingMs}
-          pingIsP2p={p2pPingMs !== null}
+          pingMode={p2pPingMs !== null ? "p2p" : wsLive ? "ws" : "http"}
           hud={hudSettings}
           onUpdateHud={updateHudSettings}
           onResetHud={resetHudSettings}
