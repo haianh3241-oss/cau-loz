@@ -95,6 +95,9 @@ img{-webkit-user-drag:none;user-drag:none}
 .pingbadge.bad i{background:#ff7b7b}
 .pingbadge.p2p{border-color:#59d8e6;color:#b8f7ff}
 .pingbadge.p2p i{background:#52f2d2}
+.pingbadge.turn{border-color:#68b5ff;color:#cce7ff}
+.pingbadge.turn i{background:#59b3ff}
+.pingbadge .fpsval{opacity:.82;font-weight:600;margin-left:1px}
 .pingbadge.http{border-color:#ff7b7b;color:#ffb3b3;background:#32171aee}
 .pingbadge.http i{background:#ff6868}
 .pingbadge.mid{color:#ffe6a1}

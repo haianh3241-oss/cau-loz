@@ -196,6 +196,7 @@ export default function Game() {
   const [speakingSeats, setSpeakingSeats] = useState<boolean[]>([false, false, false, false]);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [p2pPingMs, setP2pPingMs] = useState<number | null>(null);
+  const [p2pTransport, setP2pTransport] = useState<"p2p" | "turn" | "none">("none");
   const [wsLive, setWsLive] = useState(false);
   const [hud, setHud] = useState<{
     rageActive: boolean;
@@ -217,13 +218,15 @@ export default function Game() {
     stumbling: false,
   });
 
-  const hudLiveRef = useRef({ stamina: 100, rage: 0, dashCoolRatio: 0 });
+  const hudLiveRef = useRef({ stamina: 100, rage: 0, dashCoolRatio: 0, fps: 60 });
   const session = useRef("");
   const serverOffset = useRef(0);
   const bestRtt = useRef(9999);
+  const rttSamples = useRef<{ offset: number; rtt: number }[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
   const wsConnected = useRef(false);
   const p2pPosAt = useRef([0, 0, 0, 0]);
+  const p2pFlightAt = useRef(0);
   const p2pPeersOpenRef = useRef(0);
   const lastWsPosAt = useRef(0);
   const lastUiKey = useRef("");
@@ -363,18 +366,25 @@ export default function Game() {
 
   const updateClockOffset = useCallback((serverNow: number, rtt: number) => {
     const sample = serverNow - (Date.now() - rtt * 0.5);
+    const buf = rttSamples.current;
+    buf.push({ offset: sample, rtt });
+    if (buf.length > 6) buf.shift();
+    let best = buf[0];
+    for (let i = 1; i < buf.length; i++) {
+      if (buf[i].rtt < best.rtt) best = buf[i];
+    }
     if (bestRtt.current >= 9000) {
-      bestRtt.current = rtt;
-      serverOffset.current = sample;
-      setOffsetMs(sample);
+      bestRtt.current = best.rtt;
+      serverOffset.current = best.offset;
+      setOffsetMs(best.offset);
       return;
     }
-    if (rtt <= bestRtt.current * 1.35 + 15) {
-      bestRtt.current = Math.min(bestRtt.current * 1.03, rtt);
+    if (rtt <= best.rtt * 1.35 + 18) {
+      bestRtt.current = Math.min(bestRtt.current * 1.03, best.rtt);
       const inFlight = matchRef.current?.phase === "flight";
-      const drift = Math.abs(sample - serverOffset.current);
-      const alpha = inFlight ? (drift > 120 ? 0.35 : 0.06) : 0.25;
-      const next = serverOffset.current + (sample - serverOffset.current) * alpha;
+      const drift = Math.abs(best.offset - serverOffset.current);
+      const alpha = inFlight ? (drift > 120 ? 0.35 : 0.08) : 0.3;
+      const next = serverOffset.current + (best.offset - serverOffset.current) * alpha;
       serverOffset.current = next;
       setOffsetMs((prev) => (Math.abs(prev - next) >= 12 ? next : prev));
     }
@@ -405,7 +415,7 @@ export default function Game() {
       return;
     }
 
-    if (pkt.t === "hit" && live.serial === pkt.serial) {
+    if (pkt.t === "hit" && (live.serial === pkt.serial || (live.phase === "serve" && pkt.serial >= live.serial))) {
       const err = hit(
         live,
         pkt.seat,
@@ -414,6 +424,7 @@ export default function Game() {
         pkt.at,
       );
       if (!err && live.phase === "flight" && live.flight) {
+        p2pFlightAt.current = Date.now();
         playedSoundSerial.current = live.serial;
         if (soundOn.current) sound(live.flight.shot);
       }
@@ -476,25 +487,40 @@ export default function Game() {
         data.match &&
         data.match.phase === "flight" &&
         data.match.serial < prev.serial &&
-        Date.now() - predictedAt.current < 320
+        (Date.now() - predictedAt.current < 550 || Date.now() - p2pFlightAt.current < 550)
       ) {
         data.match = prev;
       } else if (
         prev &&
         data.match &&
-        prev.serial === data.match.serial &&
         prev.phase === "flight" &&
         data.match.phase === "flight"
       ) {
-        data.match.players[data.seat].pos = prev.players[data.seat].pos;
-        data.match.players[data.seat].vel = prev.players[data.seat].vel;
+        // Client-authoritative local movement: NEVER rubber-band local player when serial advances!
+        const locPrev = prev.players[data.seat];
+        const locSrv = data.match.players[data.seat];
+        if (locPrev && locSrv) {
+          locSrv.pos = locPrev.pos;
+          locSrv.vel = locPrev.vel;
+          locSrv.dashUntil = locPrev.dashUntil;
+          locSrv.dashDir = locPrev.dashDir;
+          locSrv.recoverUntil = locPrev.recoverUntil;
+          locSrv.stamina = locPrev.stamina;
+          if (locPrev.stumbleUntil > locSrv.stumbleUntil) {
+            locSrv.stumbleUntil = locPrev.stumbleUntil;
+          }
+        }
         const nowWall = Date.now();
         for (let i = 0; i < 4; i++) {
-          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 400) {
+          if (i !== data.seat && nowWall - p2pPosAt.current[i] < 450) {
             data.match.players[i].pos = prev.players[i].pos;
             data.match.players[i].vel = prev.players[i].vel;
           }
         }
+      }
+
+      if (!data.profiles && roomRef.current?.profiles) {
+        data.profiles = roomRef.current.profiles;
       }
 
       const wasPlaying = !!prev;
@@ -640,6 +666,8 @@ export default function Game() {
     } catch {}
     wsRef.current = null;
     bestRtt.current = 9999;
+    rttSamples.current = [];
+    p2pFlightAt.current = 0;
     lastUiKey.current = "";
     playedSoundSerial.current = -1;
     lastPredictedSerial.current = -1;
@@ -654,6 +682,7 @@ export default function Game() {
     setVoiceDeafened(false);
     setPingMs(null);
     setP2pPingMs(null);
+    setP2pTransport("none");
     setWsLive(false);
     p2pPeersOpenRef.current = 0;
     speakingSeatsRef.current = [false, false, false, false];
@@ -875,9 +904,11 @@ export default function Game() {
       );
       if (++tickCount % 12 === 0 && !document.hidden) {
         mgr.pingPeers();
-        const stats = mgr.getP2pPingStats();
-        p2pPeersOpenRef.current = stats.openCount;
-        setP2pPingMs(stats.avgRttMs);
+        void mgr.getP2pPingStats().then((stats) => {
+          p2pPeersOpenRef.current = stats.openCount;
+          setP2pPingMs(stats.avgRttMs);
+          setP2pTransport(stats.transport);
+        });
       }
     }, 100);
     return () => clearInterval(id);
@@ -1490,6 +1521,7 @@ export default function Game() {
           profiles={activeProfiles}
           joyDirRef={joyDirRef}
           speakingSeatsRef={speakingSeatsRef}
+          hudLiveRef={hudLiveRef}
           onHit={(t, ax) => void playTechnique(t, ax)}
           onDash={handleDash}
           onLocalMove={handleLocalMove}
@@ -1544,7 +1576,15 @@ export default function Game() {
           hideTouchControls={padState.touchHidden}
           isOnline={mode === "online"}
           pingMs={p2pPingMs ?? pingMs}
-          pingMode={p2pPingMs !== null ? "p2p" : wsLive ? "ws" : "http"}
+          pingMode={
+            p2pPingMs !== null
+              ? p2pTransport === "turn"
+                ? "turn"
+                : "p2p"
+              : wsLive
+                ? "ws"
+                : "http"
+          }
           hud={hudSettings}
           onUpdateHud={updateHudSettings}
           onResetHud={resetHudSettings}

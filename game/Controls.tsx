@@ -44,7 +44,7 @@ type Props = {
   rageActive: boolean;
   staminaTier: 0 | 1 | 2;
   dashReady: boolean;
-  hudLiveRef: React.RefObject<{ stamina: number; rage: number; dashCoolRatio: number }>;
+  hudLiveRef: React.RefObject<{ stamina: number; rage: number; dashCoolRatio: number; fps: number }>;
   canJumpSmash: boolean;
   backhandHot: boolean;
   incomingSmash: boolean;
@@ -54,7 +54,7 @@ type Props = {
   hideTouchControls: boolean;
   isOnline: boolean;
   pingMs?: number | null;
-  pingMode?: "p2p" | "ws" | "http";
+  pingMode?: "p2p" | "turn" | "ws" | "http";
   onMoveChange: (dir: Point) => void;
   onDash: () => void;
   onTechnique: (t: Technique) => void;
@@ -99,6 +99,7 @@ function Controls({
   const rageTextRef = useRef<HTMLElement>(null);
   const smashBtnRef = useRef<HTMLButtonElement>(null);
   const dashCoolRef = useRef<HTMLElement>(null);
+  const fpsSpanRef = useRef<HTMLElement>(null);
   const joyBox = useRef<{ cx: number; cy: number; maxR: number } | null>(null);
   const pointerId = useRef<number | null>(null);
   const dragState = useRef<{
@@ -132,6 +133,9 @@ function Controls({
       if (smashBtnRef.current) smashBtnRef.current.style.setProperty("--rage", `${ragePct}%`);
       if (dashCoolRef.current) {
         dashCoolRef.current.style.height = `${Math.round(live.dashCoolRatio * 100)}%`;
+      }
+      if (fpsSpanRef.current) {
+        fpsSpanRef.current.textContent = `· ${live.fps}fps`;
       }
     };
     syncDom();
@@ -276,13 +280,22 @@ function Controls({
                 title={
                   pingMode === "p2p"
                     ? "Kết nối trực tiếp P2P UDP"
-                    : pingMode === "http"
-                      ? "HTTP dự phòng — đang thử nối lại WebSocket"
-                      : "Độ trễ qua máy chủ WebSocket"
+                    : pingMode === "turn"
+                      ? "Kết nối P2P qua máy chủ tiếp sức TURN"
+                      : pingMode === "http"
+                        ? "HTTP dự phòng — đang thử nối lại WebSocket"
+                        : "Độ trễ qua máy chủ WebSocket"
                 }
               >
                 <i />
-                {pingMode === "p2p" ? `P2P ${pingMs}ms` : pingMode === "http" ? `HTTP ${pingMs}ms` : `WS ${pingMs}ms`}
+                {pingMode === "p2p"
+                  ? `P2P ${pingMs}ms`
+                  : pingMode === "turn"
+                    ? `TURN ${pingMs}ms`
+                    : pingMode === "http"
+                      ? `HTTP ${pingMs}ms`
+                      : `WS ${pingMs}ms`}
+                <b ref={fpsSpanRef} className="fpsval">· 60fps</b>
               </span>
             )}
             {gamepadConnected && (

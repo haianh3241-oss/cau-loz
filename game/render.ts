@@ -1110,12 +1110,22 @@ function drawLayer2Dynamic(
 
     g.save();
     g.setLineDash([4, 4]);
+    const incoming = team(f.sender) !== team(seat);
     g.strokeStyle =
-      f.shot === "jump_smash" || f.shot === "smash" ? "#ffad5caa" : "#f5efbbba";
-    g.lineWidth = 1.4;
+      f.shot === "jump_smash" || f.shot === "smash" ? "#ffad5ce6" : incoming ? "#f7f396e6" : "#f5efbb99";
+    g.lineWidth = incoming ? 2.0 : 1.4;
     g.beginPath();
-    g.ellipse(dest.x, dest.y, 11 * dest.scale, 6 * dest.scale, 0, 0, Math.PI * 2);
+    g.ellipse(dest.x, dest.y, 12 * dest.scale, 6.5 * dest.scale, 0, 0, Math.PI * 2);
     g.stroke();
+    if (incoming) {
+      g.setLineDash([]);
+      g.beginPath();
+      g.moveTo(dest.x - 4.5 * dest.scale, dest.y);
+      g.lineTo(dest.x + 4.5 * dest.scale, dest.y);
+      g.moveTo(dest.x, dest.y - 2.6 * dest.scale);
+      g.lineTo(dest.x, dest.y + 2.6 * dest.scale);
+      g.stroke();
+    }
     g.restore();
 
     if (team(f.sender) !== team(seat) && anim.t >= 0.25) {
@@ -2201,9 +2211,11 @@ function drawLayer6Shuttle(
     tanNext3D = { x: locB.x, y: locB.y, z: pB.height };
 
     if (m?.phase === "flight" && !hitStopActive) {
-      const steps = 11;
+      const earlyCatchup = now - f.start < 280;
+      const steps = earlyCatchup ? 14 : 11;
+      const stepMs = earlyCatchup ? 22 : 18;
       for (let k = 0; k <= steps; k++) {
-        const sampleT = Math.max(f.start, now - k * 18);
+        const sampleT = Math.max(f.start, now - k * stepMs);
         const sp3 = flightPosition(f, sampleT);
         const sLoc = local(sp3, seat);
         trailPts.push(project({ x: sLoc.x, y: sLoc.y, z: sp3.height }, cam));

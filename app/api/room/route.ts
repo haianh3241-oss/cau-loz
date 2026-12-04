@@ -86,7 +86,14 @@ function parseFormat(f?: string): MatchFormat {
   return f === "1v1" ? "1v1" : "2v2";
 }
 
-function view(code: string, r: Room, seat: number, now: number, includeSignals = true) {
+function view(
+  code: string,
+  r: Room,
+  seat: number,
+  now: number,
+  includeSignals = true,
+  includeProfiles = true,
+) {
   const format = r.format ?? r.match?.format ?? "2v2";
   return {
     code,
@@ -95,7 +102,9 @@ function view(code: string, r: Room, seat: number, now: number, includeSignals =
     format,
     theme: r.theme ?? r.match?.theme ?? "garden",
     players: r.players.map((p) => !!p && now - p.last < 30000),
-    profiles: [0, 1, 2, 3].map((i) => r.profiles?.[i] ?? defaultProfileForSeat(i, !r.players[i])),
+    ...(includeProfiles
+      ? { profiles: [0, 1, 2, 3].map((i) => r.profiles?.[i] ?? defaultProfileForSeat(i, !r.players[i])) }
+      : {}),
     voice: r.voice ?? [false, false, false, false],
     signals: includeSignals ? (r.signals ?? []).filter((s) => s.to === seat && now - s.ts < 25000) : [],
     match: r.match,
@@ -125,7 +134,7 @@ function pushDirectSignal(code: string, sig: VoiceSig) {
   }
 }
 
-function broadcastRoom(code: string, r: Room, now: number) {
+function broadcastRoom(code: string, r: Room, now: number, includeProfiles = true) {
   const set = hub.subs.get(code) as Set<WsSub> | undefined;
   if (!set || set.size === 0) return;
   for (const client of set) {
@@ -134,7 +143,7 @@ function broadcastRoom(code: string, r: Room, now: number) {
     if (seat < 0) continue;
     client.seat = seat;
     try {
-      client.ws.send(JSON.stringify({ t: "room", ...view(code, r, seat, now, false) }));
+      client.ws.send(JSON.stringify({ t: "room", ...view(code, r, seat, now, false, includeProfiles) }));
     } catch {}
   }
 }
@@ -458,7 +467,8 @@ function handleRamOp(payload: RoomPayload): { status: number; body: unknown } {
     touchRamRoom(entry, now + ttl);
   }
   if (res.broadcast && op !== "get") {
-    broadcastRoom(code, r, now);
+    const slimBroadcast = r.match?.phase === "flight" && op !== "profile" && op !== "join" && op !== "start";
+    broadcastRoom(code, r, now, !slimBroadcast);
   }
 
   const base = view(code, r, res.seat, now, op !== "signal");
@@ -487,7 +497,7 @@ hub.tickActive = (now: number) => {
     });
     if (advanceRoomMatch(r.match, now, bots)) {
       touchRamRoom(entry, now + ttl);
-      broadcastRoom(code, r, now);
+      broadcastRoom(code, r, now, r.match.phase !== "flight");
     }
   }
 };

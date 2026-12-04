@@ -25,6 +25,7 @@ type Props = {
   profiles?: PlayerProfile[];
   joyDirRef: React.RefObject<Point>;
   speakingSeatsRef?: React.RefObject<boolean[]>;
+  hudLiveRef?: React.RefObject<{ fps: number }>;
   onHit: (t: Technique, aimX: number) => void;
   onDash: (dir: Point) => void;
   onLocalMove?: (pos: Point, vel: Point) => void;
@@ -119,6 +120,9 @@ function Arena(props: Props) {
       else if (lowFx && avgFrameMs < 17.5) lowFx = false;
 
       const p = live.current;
+      if (p.hudLiveRef?.current) {
+        p.hudLiveRef.current.fps = Math.min(144, Math.max(10, Math.round(1000 / Math.max(4, avgFrameMs))));
+      }
       if (p.graphics !== lastGfx) {
         lastGfx = p.graphics;
         resize();

@@ -37,11 +37,12 @@ type PeerState = {
   queue: Promise<void>;
   sender: RTCRtpSender | null;
   rttMs: number | null;
+  transport: "p2p" | "turn" | "none";
   iceTimer: ReturnType<typeof setTimeout> | null;
   iceRestarts: number;
 };
 
-const ICE_SERVERS: RTCIceServer[] = [
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
@@ -60,6 +61,37 @@ export class VoiceManager {
   private mySeat = 0;
   private sendSignal: SendSignalFn | null = null;
   private onGamePacket: ((pkt: P2PGamePacket) => void) | null = null;
+  private iceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
+  private iceFetchPromise: Promise<void> | null = null;
+
+  private ensureIceServers() {
+    if (this.iceFetchPromise || typeof fetch === "undefined") return;
+    this.iceFetchPromise = fetch("/api/turn", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    })
+      .then((res) =>
+        res.ok
+          ? (res.json() as Promise<{ iceServers?: RTCIceServer[]; hasTurn?: boolean }>)
+          : null,
+      )
+      .then((data) => {
+        if (data?.iceServers && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          this.iceServers = data.iceServers;
+          if (data.hasTurn) {
+            for (const p of this.peers.values()) {
+              if (p.pc.signalingState !== "closed") {
+                try {
+                  p.pc.setConfiguration({ iceServers: this.iceServers });
+                  if (p.dc?.readyState !== "open") p.pc.restartIce();
+                } catch {}
+              }
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   private ensureAudioCtx() {
     if (typeof window === "undefined") return null;
@@ -207,7 +239,8 @@ export class VoiceManager {
   }
 
   private createPeer(peerSeat: number): PeerState {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    this.ensureIceServers();
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const audio = document.createElement("audio");
     audio.autoplay = true;
     audio.setAttribute("playsinline", "true");
@@ -226,6 +259,7 @@ export class VoiceManager {
       queue: Promise.resolve(),
       sender: null,
       rttMs: null,
+      transport: "none",
       iceTimer: null,
       iceRestarts: 0,
     };
@@ -363,10 +397,16 @@ export class VoiceManager {
     }
   }
 
-  getP2pPingStats(): { openCount: number; avgRttMs: number | null } {
+  async getP2pPingStats(): Promise<{
+    openCount: number;
+    avgRttMs: number | null;
+    transport: "p2p" | "turn" | "none";
+  }> {
     let openCount = 0;
     let sum = 0;
     let rttCount = 0;
+    let anyTurn = false;
+    let anyP2p = false;
     for (const p of this.peers.values()) {
       if (p.dc && p.dc.readyState === "open") {
         openCount++;
@@ -374,11 +414,37 @@ export class VoiceManager {
           sum += p.rttMs;
           rttCount++;
         }
+        if (p.transport === "none") {
+          try {
+            const stats = await p.pc.getStats();
+            let activeLocalId = "";
+            let activeRemoteId = "";
+            stats.forEach((rep) => {
+              if (rep.type === "candidate-pair" && (rep as RTCIceCandidatePairStats).nominated) {
+                activeLocalId = (rep as RTCIceCandidatePairStats).localCandidateId;
+                activeRemoteId = (rep as RTCIceCandidatePairStats).remoteCandidateId;
+              }
+            });
+            const localCand = activeLocalId ? stats.get(activeLocalId) : null;
+            const remoteCand = activeRemoteId ? stats.get(activeRemoteId) : null;
+            const isRelay =
+              (localCand as { candidateType?: string } | null)?.candidateType === "relay" ||
+              (remoteCand as { candidateType?: string } | null)?.candidateType === "relay";
+            p.transport = isRelay ? "turn" : "p2p";
+          } catch {
+            p.transport = "p2p";
+          }
+        }
+        if (p.transport === "turn") anyTurn = true;
+        else anyP2p = true;
+      } else {
+        p.transport = "none";
       }
     }
     return {
       openCount,
       avgRttMs: rttCount > 0 ? Math.round(sum / rttCount) : null,
+      transport: anyP2p ? "p2p" : anyTurn ? "turn" : "none",
     };
   }
 
