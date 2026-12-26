@@ -8,6 +8,7 @@ import {
 } from "../../../game/profile";
 import {
   advanceRoomMatch,
+  changeShuttle,
   clampHalfCourt,
   dist,
   hit,
@@ -175,7 +176,7 @@ function mutateRoom(
   let hint: string | undefined;
   let rejectedSerial: number | undefined;
 
-  if (r.match && r.match.version !== 3) {
+  if (r.match && r.match.version !== 4) {
     r.match = upgrade(r.match, now);
     changed = true;
     broadcast = true;
@@ -363,6 +364,11 @@ function mutateRoom(
   } else if (op === "dash" && r.match && r.match.phase === "flight") {
     const dir = validPoint(data.dir) ? data.dir : { x: 0, y: -1 };
     if (triggerDash(r.match, seat, dir, now)) {
+      changed = true;
+      broadcast = true;
+    }
+  } else if (op === "shuttle" && r.match) {
+    if (changeShuttle(r.match, seat, now)) {
       changed = true;
       broadcast = true;
     }

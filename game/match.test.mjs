@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  NET_HEIGHT,
   OVERHEAD_MIN_Z,
   advanceRoomMatch,
   canReturn,
   canSmashNow,
+  changeShuttle,
+  chooseBotAction,
+  computeLineCall,
   defaultProfileForSeat,
   featherEase,
   flightPosition,
   hit,
   inside,
-  isBackhandZone,
   launchShot,
-  local,
   movePlayerLocal,
   newMatch,
-  scorePoint,
   serviceOK,
   step,
   triggerDash,
@@ -227,7 +226,8 @@ test("Late extreme sideline shot with low stamina can go Out and v2-to-v3 upgrad
     { version: 2, score: [7, 5], server: 2, serial: 11, pointTo: 1, phase: "flight" },
     99,
   );
-  assert.equal(v.version, 3);
+  assert.equal(v.version, 4);
+  assert.equal(v.shuttleWear, 0);
   assert.equal(v.theme, "garden");
   assert.equal(v.format, "2v2");
   assert.equal(v.players[0].stamina, 100);
@@ -269,4 +269,37 @@ test("Lag compensation evaluates clientAt press time and advanceRoomMatch uses r
   const prevStep = m.lastStepAt ?? serverNow;
   assert.equal(advanceRoomMatch(m, prevStep + 80, [false, false, false, false]), false);
   assert.equal(m.lastStepAt, prevStep + 80);
+});
+
+test("v11 Terminal plunge clear, shuttle wear & changeShuttle, close line call Hawk-Eye trigger", () => {
+  const m = newMatch(0, "arena", "1v1");
+  launchShot(m, 0, { technique: "clear" }, 100, { target: { x: 0.5, y: 0.08 }, shot: "clear", speed: 0.34 });
+  const zMid = flightPosition(m.flight, m.flight.start + m.flight.duration * 0.5).height;
+  const zPeak = flightPosition(m.flight, m.flight.start + m.flight.duration * 0.62).height;
+  assert.ok(zPeak >= zMid - 0.02, "clear apex should stay buoyant near rear court before plunging");
+
+  m.phase = "serve";
+  m.server = 0;
+  m.shuttleWear = 20;
+  assert.equal(changeShuttle(m, 0, 200), false);
+  m.shuttleWear = 55;
+  assert.equal(changeShuttle(m, 0, 200), true);
+  assert.equal(m.shuttleWear, 0);
+
+  const closeIn = computeLineCall({ x: 0.09, y: 0.5 }, "1v1");
+  assert.equal(closeIn.inBounds, true);
+  assert.ok(Math.abs(closeIn.margin) <= 0.036);
+  const closeOut = computeLineCall({ x: 0.055, y: 0.5 }, "1v1");
+  assert.equal(closeOut.inBounds, false);
+});
+
+test("v11 Hard AI targets open court opposite opponent and Academy Drill feeds & tracks combos", () => {
+  const m = serveTo({ x: 0.5, y: 0.25 }, 0.34, 0);
+  m.format = "1v1";
+  m.aiDifficulty = "hard";
+  // Seat 0 deep left (world x=0.12, y=0.9) -> AI (seat 2) targets opposite open side (world right -> local x < 0.5 -> aimX < 0)
+  m.players[0].pos = { x: 0.12, y: 0.9 };
+  m.players[0].vel = { x: 0, y: 0 };
+  const act = chooseBotAction(m, 2, m.flight.start + m.flight.duration * 0.8);
+  assert.ok(act.aimX < 0, `expected hard AI to aim away from deep left opponent, got ${act.aimX}`);
 });

@@ -68,19 +68,79 @@ export const FOOTWEAR_OPTIONS: {
   { id: "barefoot", label: "Chân đất", base: "", accent: "", kind: "barefoot" },
 ];
 
+export type RacketStats = {
+  power: number;
+  control: number;
+  defense: number;
+  smashSpeedMul: number;
+  reachBonus: number;
+  aimSpreadMul: number;
+  rageGainMul: number;
+};
+
 export const RACKET_OPTIONS: {
   id: RacketStyle;
   label: string;
+  archetype: string;
   frame: string;
   grip: string;
   trail: string;
+  stats: RacketStats;
 }[] = [
-  { id: "classic", label: "Cổ điển", frame: "#cbef92", grip: "#efd1a1", trail: "#e6ffd4" },
-  { id: "carbon_red", label: "Carbon Đỏ", frame: "#ff5c6c", grip: "#23282d", trail: "#ff9ca8" },
-  { id: "gold", label: "Hoàng kim", frame: "#ffd65c", grip: "#f4f2ea", trail: "#ffe680" },
-  { id: "cyan", label: "Băng lam", frame: "#5be7ff", grip: "#23323b", trail: "#9cf2ff" },
-  { id: "purple", label: "Tử điện", frame: "#cc8cff", grip: "#2a2335", trail: "#e3b8ff" },
-  { id: "sakura", label: "Sakura", frame: "#ff9ec7", grip: "#f7eff2", trail: "#ffcce2" },
+  {
+    id: "classic",
+    label: "Cổ điển",
+    archetype: "Cân bằng",
+    frame: "#cbef92",
+    grip: "#efd1a1",
+    trail: "#e6ffd4",
+    stats: { power: 3, control: 3, defense: 3, smashSpeedMul: 1.0, reachBonus: 0, aimSpreadMul: 1.0, rageGainMul: 1.0 },
+  },
+  {
+    id: "carbon_red",
+    label: "Carbon Đỏ",
+    archetype: "Thiên công",
+    frame: "#ff5c6c",
+    grip: "#23282d",
+    trail: "#ff9ca8",
+    stats: { power: 5, control: 2, defense: 2, smashSpeedMul: 1.05, reachBonus: -0.002, aimSpreadMul: 1.06, rageGainMul: 1.02 },
+  },
+  {
+    id: "gold",
+    label: "Hoàng kim",
+    archetype: "Điều cầu",
+    frame: "#ffd65c",
+    grip: "#f4f2ea",
+    trail: "#ffe680",
+    stats: { power: 3, control: 5, defense: 3, smashSpeedMul: 0.99, reachBonus: 0.001, aimSpreadMul: 0.85, rageGainMul: 1.0 },
+  },
+  {
+    id: "cyan",
+    label: "Băng lam",
+    archetype: "Thiên thủ",
+    frame: "#5be7ff",
+    grip: "#23323b",
+    trail: "#9cf2ff",
+    stats: { power: 2, control: 3, defense: 5, smashSpeedMul: 0.97, reachBonus: 0.006, aimSpreadMul: 0.98, rageGainMul: 1.0 },
+  },
+  {
+    id: "purple",
+    label: "Tử điện",
+    archetype: "Tốc chiến",
+    frame: "#cc8cff",
+    grip: "#2a2335",
+    trail: "#e3b8ff",
+    stats: { power: 4, control: 2, defense: 3, smashSpeedMul: 1.03, reachBonus: 0, aimSpreadMul: 1.04, rageGainMul: 1.12 },
+  },
+  {
+    id: "sakura",
+    label: "Sakura",
+    archetype: "Linh hoạt",
+    frame: "#ff9ec7",
+    grip: "#f7eff2",
+    trail: "#ffcce2",
+    stats: { power: 3, control: 4, defense: 4, smashSpeedMul: 0.98, reachBonus: 0.004, aimSpreadMul: 0.92, rageGainMul: 1.04 },
+  },
 ];
 
 const VALID_SHIRT = new Set<ShirtStyle>(["club", "polo", "tank", "sleeveless", "shirtless"]);
@@ -140,4 +200,8 @@ export function getFootwearMeta(id: FootwearStyle) {
 
 export function getRacketMeta(id: RacketStyle) {
   return RACKET_OPTIONS.find((r) => r.id === id) ?? RACKET_OPTIONS[0];
+}
+
+export function getRacketStats(id?: RacketStyle): RacketStats {
+  return getRacketMeta(id ?? "classic").stats;
 }

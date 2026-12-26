@@ -21,13 +21,14 @@ type Props = {
   seat: number;
   offset: number;
   active: boolean;
-  graphics?: "smooth" | "sharp";
+  graphics?: "smooth" | "sharp" | "ultra";
   profiles?: PlayerProfile[];
   joyDirRef: React.RefObject<Point>;
   speakingSeatsRef?: React.RefObject<boolean[]>;
   hudLiveRef?: React.RefObject<{ fps: number }>;
   onHit: (t: Technique, aimX: number) => void;
   onDash: (dir: Point) => void;
+  onChangeShuttle?: () => void;
   onLocalMove?: (pos: Point, vel: Point) => void;
   onGamepadState: (connected: boolean, touchHidden: boolean) => void;
   onUnlock: () => void;
@@ -66,7 +67,7 @@ function Arena(props: Props) {
       h = Math.max(1, r.height);
       const isMobile =
         window.innerWidth <= 950 || !!window.matchMedia?.("(pointer: coarse)").matches;
-      const maxDpr = live.current.graphics === "sharp" ? 2.2 : isMobile ? 1.25 : 1.5;
+      const maxDpr = live.current.graphics === "sharp" || live.current.graphics === "ultra" ? 2.2 : isMobile ? 1.25 : 1.5;
       dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
       el.width = Math.round(w * dpr);
       el.height = Math.round(h * dpr);
@@ -260,7 +261,8 @@ function Arena(props: Props) {
         dpr,
         m ? smoothPositions : undefined,
         p.profiles,
-        lowFx,
+        lowFx || p.graphics === "smooth",
+        p.graphics === "ultra",
       );
     };
 
@@ -301,6 +303,8 @@ function Arena(props: Props) {
         p.onUnlock();
         const kb = getKeyboardMove();
         p.onDash(kb);
+      } else if (key === "r") {
+        p.onChangeShuttle?.();
       }
     };
 

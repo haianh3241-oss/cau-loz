@@ -72,6 +72,31 @@ export type Shot = Technique | "drive" | "jump_smash" | "block" | "serve";
 export type TimingQuality = "perfect" | "good" | "late" | "block";
 export type CourtTheme = "garden" | "arena" | "rooftop";
 export type MatchFormat = "1v1" | "2v2";
+export type AiDifficulty = "easy" | "medium" | "hard";
+export type DrillMode = "smash_defense" | "net_drop" | "four_corners";
+
+export type CloseCall = {
+  point: Point;
+  inBounds: boolean;
+  marginMm: number;
+  lineX: number | null;
+  lineY: number | null;
+  from: Point;
+  fromZ: number;
+  net: boolean;
+  until: number;
+  id: number;
+};
+
+export type DrillState = {
+  mode: DrillMode;
+  combo: number;
+  best: number;
+  hits: number;
+  misses: number;
+  targetZone?: Point;
+  lastStepIndex?: number;
+};
 
 export type ActionInput = {
   technique: Technique;
@@ -123,6 +148,9 @@ export type Flight = {
   quality: TimingQuality;
   hitStop: number;
   net: boolean;
+  netCord?: boolean;
+  netCordT?: number;
+  wear?: number;
   id: number;
 };
 
@@ -132,14 +160,14 @@ export type QueuedAction = {
 };
 
 export type MatchEvent = {
-  type: "stumble" | "pickup" | "whiff" | "rage" | "block";
+  type: "stumble" | "pickup" | "whiff" | "rage" | "block" | "net_cord" | "new_shuttle";
   seat: number;
   id: number;
   until: number;
 };
 
 export type Match = {
-  version: 3;
+  version: 4;
   format: MatchFormat;
   theme: CourtTheme;
   phase: "serve" | "flight" | "point" | "over";
@@ -149,12 +177,16 @@ export type Match = {
   serial: number;
   next: number;
   rally: number;
+  shuttleWear: number;
   flight: Flight | null;
   players: PlayerState[];
   profiles?: PlayerProfile[];
   queued: (QueuedAction | null)[];
   pointTo: number;
   call: string;
+  closeCall?: CloseCall;
+  aiDifficulty?: AiDifficulty;
+  drill?: DrillState;
   lastQuality?: { seat: number; label: string; until: number };
   lastEvent?: MatchEvent;
   netRippleUntil?: number;
@@ -228,9 +260,10 @@ export function newMatch(
   theme: CourtTheme = "garden",
   format: MatchFormat = "2v2",
   profiles?: PlayerProfile[],
+  aiDifficulty: AiDifficulty = "easy",
 ): Match {
   const m: Match = {
-    version: 3,
+    version: 4,
     format,
     theme,
     phase: "serve",
@@ -240,6 +273,7 @@ export function newMatch(
     serial: 0,
     next: now + 1500,
     rally: 0,
+    shuttleWear: 0,
     flight: null,
     players: [],
     profiles:
@@ -249,14 +283,35 @@ export function newMatch(
     queued: [null, null, null, null],
     pointTo: -1,
     call: "",
+    aiDifficulty,
     lastStepAt: now,
   };
   m.players = formationPositions(m).map((p) => makePlayer(p, 0, 100));
   return m;
 }
 
+export function changeShuttle(m: Match, seat: number, now: number): boolean {
+  if (m.phase !== "serve" || m.server !== seat) return false;
+  if ((m.shuttleWear ?? 0) < 40) return false;
+  m.shuttleWear = 0;
+  m.lastEvent = { type: "new_shuttle", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 900 };
+  m.lastQuality = { seat, label: "CẦU MỚI!", until: now + 900 };
+  return true;
+}
+
 export function upgrade(raw: unknown, now: number): Match {
-  const m = raw as Partial<Match> & { version?: number };
+  const m = raw as Partial<Omit<Match, "version">> & { version?: number };
+  if (
+    m &&
+    m.version === 4 &&
+    Array.isArray(m.players) &&
+    m.players.length === 4 &&
+    typeof m.players[0]?.stamina === "number" &&
+    (m.format === "1v1" || m.format === "2v2")
+  ) {
+    if (typeof m.shuttleWear !== "number") m.shuttleWear = 0;
+    return m as Match;
+  }
   if (
     m &&
     m.version === 3 &&
@@ -265,7 +320,11 @@ export function upgrade(raw: unknown, now: number): Match {
     typeof m.players[0]?.stamina === "number" &&
     (m.format === "1v1" || m.format === "2v2")
   ) {
-    return m as Match;
+    const up = m as unknown as Match;
+    up.version = 4;
+    up.shuttleWear = typeof up.shuttleWear === "number" ? up.shuttleWear : 0;
+    if (!up.aiDifficulty) up.aiDifficulty = "easy";
+    return up;
   }
   const theme: CourtTheme =
     m?.theme === "arena" || m?.theme === "rooftop" ? m.theme : "garden";
@@ -359,11 +418,28 @@ export function flightPosition(f: Flight, now: number) {
   let height = 0;
   if (f.net) {
     height = Math.max(0, (1 - t) * f.fromZ + Math.sin(Math.PI * t) * 0.045);
+  } else if (f.netCord) {
+    const tc = clamp(f.netCordT ?? 0.42, 0.22, 0.62);
+    const dy = f.to.y - f.from.y;
+    const uNet = Math.abs(dy) > 0.02 ? clamp((0.5 - f.from.y) / dy, 0.16, 0.84) : 0.5;
+    if (t <= tc) {
+      const s = t / tc;
+      const netBase = mix(f.from, f.to, uNet * s);
+      const lift = f.fromZ + (NET_HEIGHT - f.fromZ) * Math.sin(s * Math.PI * 0.5);
+      return { x: netBase.x + bend * 0.4, y: netBase.y, height: Math.max(0, lift), t, raw };
+    }
+    const s = (t - tc) / (1 - tc);
+    const trickleEase = 1 - Math.pow(1 - s, 1.45);
+    const trickleBase = mix(f.from, f.to, uNet + (1 - uNet) * trickleEase);
+    const hop = NET_HEIGHT * Math.pow(1 - s, 1.25) + Math.sin(Math.min(1, s * 1.4) * Math.PI) * 0.015 * (1 - s);
+    return { x: trickleBase.x + bend * (1 - s) * 0.3, y: trickleBase.y, height: Math.max(0, hop), t, raw };
   } else if (f.shot === "clear" || (f.shot === "serve" && f.apexZ > 0.15)) {
-    // High lob/clear: rises smoothly, stalls near baseline and drops steeply
+    // Terminal aerodynamic plunge: climbs cleanly over net to rear apex (~t=0.55), stalls, then plunges sharply below 0.27 by t=0.75
+    const skewT = Math.pow(t, 1.12);
+    const plunge = t > 0.56 ? 1 - Math.pow((t - 0.56) / 0.44, 1.55) * 0.34 : 1;
     height = Math.max(
       0,
-      f.fromZ * (1 - t) + Math.sin(Math.PI * Math.pow(t, 0.78)) * f.apexZ,
+      (f.fromZ * (1 - t) + Math.sin(Math.PI * skewT) * f.apexZ) * plunge,
     );
   } else {
     // 3-point net-constrained trajectory: (0, fromZ) -> (tNet, netZ) -> (1, 0)
@@ -653,7 +729,18 @@ export function reachInfo(m: Match, seat: number, now: number) {
   const player = m.players[seat];
   const d = dist(player.pos, p);
   const dashing = now < player.recoverUntil;
-  const maxReach = dashing ? 0.145 : 0.118;
+  const racketStyle = m.profiles?.[seat]?.racket ?? "classic";
+  const rBonus =
+    racketStyle === "cyan"
+      ? 0.006
+      : racketStyle === "sakura"
+        ? 0.004
+        : racketStyle === "gold"
+          ? 0.001
+          : racketStyle === "carbon_red"
+            ? -0.002
+            : 0;
+  const maxReach = (dashing ? 0.145 : 0.118) + rBonus;
   const lateGrace = now <= f.start + f.duration + 95;
 
   const reachable =
@@ -927,15 +1014,71 @@ export function launchShot(
     : reachInfo(m, seat, now);
 
   const built = buildTargetAndArc(m, seat, input, forced?.quality ?? info.quality, now);
-  const to = forced?.target ?? built.target;
+  const racketStyle = m.profiles?.[seat]?.racket ?? "classic";
+  const smashBonus =
+    racketStyle === "carbon_red"
+      ? 1.05
+      : racketStyle === "purple"
+        ? 1.03
+        : racketStyle === "cyan"
+          ? 0.97
+          : racketStyle === "sakura"
+            ? 0.98
+            : racketStyle === "gold"
+              ? 0.99
+              : 1.0;
+  const rageBonus = racketStyle === "purple" ? 1.12 : racketStyle === "sakura" ? 1.04 : racketStyle === "carbon_red" ? 1.02 : 1.0;
+  const isPowerShot = built.shot === "smash" || built.shot === "jump_smash" || built.shot === "drive";
+  const spdMul = isPowerShot ? smashBonus : 1.0;
+
+  let to = forced?.target ?? built.target;
   const qTo = local(to, seat);
   const net = forced?.net ?? qTo.y >= 0.497;
+  const wearNow = clamp(m.shuttleWear ?? 0, 0, 100);
+  // Subtle aerodynamic wear: ruffled feathers lose some braking drag (>45% wear) & curve precision
+  const wearDragDrop = wearNow > 45 ? ((wearNow - 45) / 55) * 0.22 : 0;
+  const effDrag = Math.max(1.25, built.drag - wearDragDrop);
+  const effCurve = built.curve * (wearNow > 45 ? 1 - ((wearNow - 45) / 55) * 0.08 : 1);
+
+  // Deterministic Net-Cord Clip (cầu sượt băng trắng mép lưới leo sang sân đối phương!)
+  const canNetCord =
+    !net &&
+    !forced &&
+    (built.shot === "drop" || built.shot === "block" || built.shot === "drive") &&
+    built.netZ <= 0.106 &&
+    seededUnit(m.serial + 17, seat, 41) < 0.055;
+  let netCord = false;
+  let netCordT: number | undefined;
+  if (canNetCord) {
+    netCord = true;
+    netCordT = 0.42;
+    const dropX = clamp(qTo.x + (seededUnit(m.serial, seat, 47) - 0.5) * 0.06, 0.08, 0.92);
+    to = local({ x: dropX, y: 0.445 }, seat);
+    m.netRippleUntil = now + 520;
+    m.lastEvent = { type: "net_cord", seat, id: (m.lastEvent?.id ?? 0) + 1, until: now + 900 };
+    m.lastQuality = { seat, label: "LEO LƯỚI!", until: now + 950 };
+  }
+
   const finalTo = net ? { x: to.x, y: 0.5 } : to;
   const shot = forced?.shot ?? built.shot;
-  const speed = forced?.speed ?? built.speed;
+  const speed = forced?.speed ?? built.speed * spdMul;
+  const baseDur = netCord ? built.duration + 260 : Math.round(built.duration / spdMul);
   const duration = forced
     ? clamp(420 + (dist(player.pos, finalTo) * 1000) / (0.28 + speed * 0.52), net ? 480 : 880, 2800)
-    : built.duration;
+    : baseDur;
+
+  // Update shuttle wear cleanly
+  const wearGain =
+    shot === "jump_smash"
+      ? 16
+      : shot === "smash"
+        ? 9
+        : netCord
+          ? 10
+          : shot === "serve"
+            ? 2
+            : 4;
+  m.shuttleWear = clamp(wearNow + wearGain, 0, 100);
 
   const from = serve
     ? { ...player.pos }
@@ -955,7 +1098,11 @@ export function launchShot(
     const rallyBonus = m.rally > 6 ? 2 : 0;
     const dashBonus = now < player.recoverUntil ? 3 : 0;
     if (!player.rageActive) {
-      player.rage = clamp(player.rage + built.rageDelta + rallyBonus + dashBonus, 0, 100);
+      player.rage = clamp(
+        player.rage + Math.round((built.rageDelta + rallyBonus + dashBonus) * rageBonus),
+        0,
+        100,
+      );
       if (player.rage >= 100) {
         // Activate unlimited-time Rage state & restore +30% stamina (without locking drain)
         player.rageActive = true;
@@ -1006,8 +1153,8 @@ export function launchShot(
     fromZ: built.fromZ,
     netZ: built.netZ,
     apexZ: built.apexZ,
-    drag: built.drag,
-    curve: built.curve,
+    drag: effDrag,
+    curve: effCurve,
     sender: seat,
     receiver,
     start: now + built.hitStop,
@@ -1017,6 +1164,8 @@ export function launchShot(
     quality: built.quality,
     hitStop: built.hitStop,
     net,
+    ...(netCord ? { netCord: true, netCordT } : {}),
+    wear: m.shuttleWear,
     id: m.serial,
   };
 }
@@ -1095,7 +1244,73 @@ export function hit(
   return null;
 }
 
+export function computeLineCall(
+  p: Point,
+  format: MatchFormat,
+  isServe = false,
+  box?: ReturnType<typeof serviceBox>,
+  serverSeat = 0,
+): { margin: number; lineX: number | null; lineY: number | null; inBounds: boolean } {
+  const minX = format === "1v1" ? SINGLES_X_MIN : 0;
+  const maxX = format === "1v1" ? SINGLES_X_MAX : 1;
+  const q = isServe && box ? local(p, serverSeat) : p;
+  const bMinX = isServe && box ? box.left : minX;
+  const bMaxX = isServe && box ? box.right : maxX;
+  const bMinY = isServe && box ? box.top : 0;
+  const bMaxY = isServe && box ? box.bottom : 1;
+
+  const dLeft = q.x - bMinX;
+  const dRight = bMaxX - q.x;
+  const dTop = q.y - bMinY;
+  const dBot = bMaxY - q.y;
+
+  const candidates = [
+    { d: dLeft, lineX: bMinX, lineY: null as number | null },
+    { d: dRight, lineX: bMaxX, lineY: null as number | null },
+    { d: dTop, lineX: null as number | null, lineY: bMinY },
+    { d: dBot, lineX: null as number | null, lineY: bMaxY },
+  ];
+  candidates.sort((a, b) => a.d - b.d);
+  const nearest = candidates[0];
+  return {
+    margin: nearest.d,
+    lineX: nearest.lineX,
+    lineY: nearest.lineY,
+    inBounds: nearest.d >= -1e-9,
+  };
+}
+
 export function scorePoint(m: Match, winner: number, now: number, reason: string) {
+  const f = m.flight;
+  if (f && !f.net) {
+    const isServe = f.shot === "serve";
+    const lc = computeLineCall(
+      f.to,
+      m.format,
+      isServe,
+      isServe ? serviceBox(m) : undefined,
+      m.server,
+    );
+    if (Math.abs(lc.margin) <= 0.036) {
+      m.closeCall = {
+        point: { ...f.to },
+        inBounds: lc.inBounds,
+        marginMm: Math.round(lc.margin * 6100),
+        lineX: lc.lineX,
+        lineY: lc.lineY,
+        from: { ...f.from },
+        fromZ: f.fromZ,
+        net: f.net,
+        until: now + 1600,
+        id: m.serial,
+      };
+    } else {
+      m.closeCall = undefined;
+    }
+  } else {
+    m.closeCall = undefined;
+  }
+
   if (m.format === "1v1") {
     m.score[winner]++;
     m.server = winner === 0 ? 0 : 2;
@@ -1107,9 +1322,12 @@ export function scorePoint(m: Match, winner: number, now: number, reason: string
   m.pointTo = winner;
   m.call = reason;
   m.phase = m.score[winner] >= 21 ? "over" : "point";
-  m.next = now + 1650;
+  m.next = now + (m.closeCall ? 1950 : 1650);
   m.serial++;
   m.rally = 0;
+  if ((m.shuttleWear ?? 0) >= 92) {
+    m.shuttleWear = 0;
+  }
   m.queued = [null, null, null, null];
   m.players.forEach((p) => {
     p.droppedRacket = null;
@@ -1118,36 +1336,136 @@ export function scorePoint(m: Match, winner: number, now: number, reason: string
   });
 }
 
-function botChooseAction(m: Match, seat: number, now: number): ActionInput {
+export const AI_LABELS: Record<AiDifficulty, string> = {
+  easy: "Newbie",
+  medium: "Phong trào",
+  hard: "Cao thủ",
+};
+
+function getMainOpponentLocal(m: Match, aiSeat: number): { pos: Point; vel: Point } {
+  const oppSeats = activeSeats(m).filter((s) => team(s) !== team(aiSeat));
+  const opp = oppSeats[0] ?? (team(aiSeat) === 0 ? 2 : 0);
+  const p = m.players[opp];
+  if (!p) return { pos: { x: 0.5, y: 0.25 }, vel: { x: 0, y: 0 } };
+  const q = local(p.pos, aiSeat);
+  const sign = team(aiSeat) === 0 ? 1 : -1;
+  return {
+    pos: q,
+    vel: { x: p.vel.x * sign, y: p.vel.y * sign },
+  };
+}
+
+export function chooseBotAction(m: Match, seat: number, now: number): ActionInput {
+  const diff: AiDifficulty = m.aiDifficulty ?? "easy";
+
   if (m.phase === "serve") {
     const roll = Math.random();
+    if (diff === "hard") {
+      return {
+        technique: roll < 0.55 ? "drop" : roll < 0.8 ? "backhand" : "clear",
+        aimX: roll < 0.5 ? -0.65 : 0.65,
+      };
+    }
     return {
       technique: roll < 0.35 ? "drop" : roll < 0.55 ? "backhand" : "clear",
-      aimX: (Math.random() - 0.5) * 1.1,
+      aimX: (Math.random() - 0.5) * (diff === "medium" ? 1.35 : 1.1),
     };
   }
+
   const p = m.players[seat];
   const f = m.flight!;
   const bh = isBackhandZone(m, seat, now);
   const pos = flightPosition(f, now);
-  const aimX = Math.random() < 0.5 ? -0.78 + Math.random() * 0.32 : 0.78 - Math.random() * 0.32;
 
-  if ((f.shot === "smash" || f.shot === "jump_smash") && Math.random() < 0.28) {
-    return { technique: "backhand", aimX };
+  if (diff === "easy") {
+    const aimX = Math.random() < 0.5 ? -0.78 + Math.random() * 0.32 : 0.78 - Math.random() * 0.32;
+    if ((f.shot === "smash" || f.shot === "jump_smash") && Math.random() < 0.28) {
+      return { technique: "backhand", aimX };
+    }
+    if (p.rageActive && pos.height >= NET_HEIGHT + 0.015 && Math.random() < 0.76) {
+      return { technique: "smash", aimX };
+    }
+    if (pos.height >= OVERHEAD_MIN_Z + 0.015 && Math.random() < 0.45) {
+      return { technique: "smash", aimX };
+    }
+    if (bh && Math.random() < 0.72) {
+      return { technique: "backhand", aimX };
+    }
+    return { technique: Math.random() < 0.4 ? "drop" : "clear", aimX };
   }
-  if (p.rageActive && pos.height >= NET_HEIGHT + 0.015 && Math.random() < 0.76) {
+
+  const opp = getMainOpponentLocal(m, seat);
+  const predX = clamp(opp.pos.x + opp.vel.x * 0.28, 0.08, 0.92);
+  const openSide = predX < 0.5 ? 1 : -1;
+  const tightAim =
+    openSide * (diff === "hard" ? 0.78 : 0.62) +
+    (Math.random() - 0.5) * (diff === "hard" ? 0.16 : 0.32);
+  const aimX = clamp(tightAim, -0.92, 0.92);
+
+  if (f.shot === "smash" || f.shot === "jump_smash") {
+    if (Math.random() < (diff === "hard" ? 0.68 : 0.42)) {
+      return { technique: "backhand", aimX };
+    }
+  }
+
+  if (p.rageActive && pos.height >= NET_HEIGHT + 0.012) {
+    if (Math.random() < (diff === "hard" ? 0.92 : 0.82)) {
+      return { technique: "smash", aimX };
+    }
+  }
+
+  if (diff === "hard") {
+    const oppNearNet = opp.pos.y > 0.34;
+    const oppDeepBack = opp.pos.y < 0.19;
+    if (pos.height >= OVERHEAD_MIN_Z + 0.008) {
+      if (oppNearNet) return { technique: "clear", aimX };
+      if (oppDeepBack && Math.random() < 0.42) return { technique: "drop", aimX };
+      return { technique: "smash", aimX };
+    }
+    if (bh && Math.random() < 0.82) return { technique: "backhand", aimX };
+    const technique: Technique = oppDeepBack
+      ? "drop"
+      : oppNearNet
+        ? "clear"
+        : Math.random() < 0.46
+          ? "drop"
+          : "clear";
+    return { technique, aimX };
+  }
+
+  if (pos.height >= OVERHEAD_MIN_Z + 0.012 && Math.random() < 0.64) {
     return { technique: "smash", aimX };
   }
-  if (pos.height >= OVERHEAD_MIN_Z + 0.015 && Math.random() < 0.45) {
-    return { technique: "smash", aimX };
+  if (bh && Math.random() < 0.78) return { technique: "backhand", aimX };
+  return { technique: Math.random() < 0.44 ? "drop" : "clear", aimX };
+}
+
+export function botReturnPressure(
+  m: Match,
+  shot: string,
+  distToShuttle: number,
+  speed: number,
+): number {
+  const diff: AiDifficulty = m.aiDifficulty ?? "easy";
+  if (diff === "hard") {
+    return (
+      (shot === "jump_smash" ? 0.14 : shot === "smash" ? 0.07 : 0.01) +
+      (distToShuttle > 0.105 ? 0.08 : 0) +
+      speed * 0.05
+    );
   }
-  if (bh && Math.random() < 0.72) {
-    return { technique: "backhand", aimX };
+  if (diff === "medium") {
+    return (
+      (shot === "jump_smash" ? 0.24 : shot === "smash" ? 0.13 : 0.025) +
+      (distToShuttle > 0.1 ? 0.12 : 0) +
+      speed * 0.09
+    );
   }
-  return {
-    technique: Math.random() < 0.4 ? "drop" : "clear",
-    aimX,
-  };
+  return (
+    (shot === "jump_smash" ? 0.34 : shot === "smash" ? 0.2 : 0.04) +
+    (distToShuttle > 0.095 ? 0.16 : 0) +
+    speed * 0.14
+  );
 }
 
 function stepBotsMovement(m: Match, bots: boolean[], dtMs: number, now: number): boolean {
@@ -1251,7 +1569,7 @@ export function step(
 
   if (m.phase === "serve") {
     if (!bots[m.server] || now < m.next) return false;
-    launchShot(m, m.server, botChooseAction(m, m.server, now), now);
+    launchShot(m, m.server, chooseBotAction(m, m.server, now), now);
     return true;
   }
 
@@ -1284,12 +1602,9 @@ export function step(
     if (!bots[seat]) continue;
     const info = reachInfo(m, seat, now);
     if (info.reachable && (info.quality === "perfect" || info.t >= 0.84)) {
-      const pressure =
-        (f.shot === "jump_smash" ? 0.34 : f.shot === "smash" ? 0.2 : 0.04) +
-        (info.dist > 0.095 ? 0.16 : 0) +
-        f.speed * 0.14;
+      const pressure = botReturnPressure(m, f.shot, info.dist, f.speed);
       if (Math.random() > pressure) {
-        launchShot(m, seat, botChooseAction(m, seat, now), now);
+        launchShot(m, seat, chooseBotAction(m, seat, now), now);
         return true;
       }
     }

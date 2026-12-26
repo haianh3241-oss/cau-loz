@@ -238,3 +238,22 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none
   .quickmic{top:6px;right:max(10px,env(safe-area-inset-right));width:36px;height:36px;font-size:7.5px}
   .hudrighttools.online{margin-right:42px}
 }
+
+/* v11 BWF Upgrade: Shuttle Wear Pill, Racket Stats, Academy Drills */
+.shuttlepill{display:inline-flex;align-items:center;gap:4px;background:#13211cee;border:1px solid #486855;color:#e4f7ea;font:700 10px var(--mono);padding:3px 7px;border-radius:999px;cursor:default}
+.shuttlepill:disabled{opacity:1;color:#e4f7ea}
+.shuttlepill.worn{border-color:#ffad5c;color:#ffe1a8;background:#332215ee;cursor:pointer;animation:pulseWarn 1.4s ease-in-out infinite}
+.popfield{display:flex;flex-direction:column;gap:5px}
+.shuttlepill.worn b{color:#ffd66b;font-size:9.5px;text-decoration:underline}
+@keyframes pulseWarn{0%,100%{box-shadow:0 0 0 0 rgba(255,173,92,.4)}50%{box-shadow:0 0 0 4px rgba(255,173,92,0)}}
+.racketarch{font-style:normal;color:#a8f5b9;font-size:11px;font-weight:700}
+.racketstats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px;background:#0e1b17;border:1px solid #2b4238;border-radius:8px;padding:7px 9px}
+.racketstats>div{display:flex;flex-direction:column;gap:3px}
+.racketstats span{font-size:10px;color:#b8d0c0;font-weight:700}
+.racketstats i{display:block;height:5px;background:#1d3028;border-radius:999px;overflow:hidden}
+.racketstats i b{display:block;height:100%;border-radius:999px;transition:width .18s ease}
+.drilllist{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:4px}
+.drillbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;background:#13251f;border:1px solid #365446;border-radius:8px;padding:6px 7px;color:#e7f6ea;cursor:pointer;text-align:left;transition:background .15s,border-color .15s}
+.drillbtn:hover{background:#1b352c;border-color:#68d89a}
+.drillbtn b{font-size:10.5px;line-height:1.15}
+.drillbtn span{font-size:9px;color:#9cd467;font-weight:700}

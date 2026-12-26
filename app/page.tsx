@@ -37,24 +37,30 @@ import {
   SHIRT_COLORS,
   SHIRT_STYLES,
   defaultProfileForSeat,
+  getRacketMeta,
   sanitizeProfile,
   type PlayerProfile,
 } from "../game/profile";
 import {
   canSmashNow,
+  changeShuttle,
   hit,
   isBackhandZone,
   newMatch,
   step,
   team,
   triggerDash,
+  type AiDifficulty,
   type CourtTheme,
+  type DrillMode,
   type Match,
   type MatchEvent,
   type MatchFormat,
   type Point,
   type Technique,
 } from "../game/match";
+import { AI_LABELS } from "../game/ai";
+import { DRILL_SPECS, newDrillMatch, stepDrill } from "../game/drills";
 import { drawAthletePreview } from "../game/render";
 import { sound, unlockAudio } from "../game/audio";
 
@@ -177,6 +183,7 @@ export default function Game() {
   const [practice, setPractice] = useState<Match | null>(null);
   const [theme, setTheme] = useState<CourtTheme>("rooftop");
   const [format, setFormat] = useState<MatchFormat>("1v1");
+  const [aiDiff, setAiDiff] = useState<AiDifficulty>("medium");
   const [roomOpen, setRoomOpen] = useState(false);
   const [dialog, setDialog] = useState<"join" | "leave" | "settings" | "wardrobe" | null>(null);
   const [settingsTab, setSettingsTab] = useState<"controls" | "guide">("controls");
@@ -925,12 +932,16 @@ export default function Game() {
   );
 
   const startPracticeWith = useCallback(
-    (chosenFormat: MatchFormat) => {
+    (chosenFormat: MatchFormat, chosenDiff?: AiDifficulty) => {
       unlock();
       setError("");
       lastSound.current = "";
       const now = Date.now();
-      const game = newMatch(now, theme, chosenFormat, buildLocalProfiles(profileRef.current));
+      const diff = chosenDiff ?? aiDiff;
+      const profiles = buildLocalProfiles(profileRef.current).map((p, idx) =>
+        idx > 0 ? { ...p, name: AI_LABELS[diff] } : p,
+      );
+      const game = newMatch(now, theme, chosenFormat, profiles, diff);
       practiceRef.current = game;
       matchRef.current = game;
       refreshHud(game, 0, now);
@@ -940,10 +951,29 @@ export default function Game() {
       setDialog(null);
       setRoomOpen(false);
     },
-    [buildLocalProfiles, refreshHud, theme, unlock],
+    [aiDiff, buildLocalProfiles, refreshHud, theme, unlock],
   );
 
   const startPractice = useCallback(() => startPracticeWith(format), [startPracticeWith, format]);
+
+  const startDrill = useCallback(
+    (drillMode: DrillMode) => {
+      unlock();
+      setError("");
+      lastSound.current = "";
+      const now = Date.now();
+      const game = newDrillMatch(now, drillMode, theme, profileRef.current);
+      practiceRef.current = game;
+      matchRef.current = game;
+      refreshHud(game, 0, now);
+      setPractice({ ...game });
+      setMode("practice");
+      setHint("");
+      setDialog(null);
+      setRoomOpen(false);
+    },
+    [refreshHud, theme, unlock],
+  );
 
   const onTickPractice = useCallback(
     (now: number, dtMs: number) => {
@@ -952,7 +982,8 @@ export default function Game() {
       if (!game) return;
       const prevSerial = game.serial;
       const prevPhase = game.phase;
-      step(game, now, [false, true, true, true], dtMs);
+      if (game.drill) stepDrill(game, now, dtMs);
+      else step(game, now, [false, true, true, true], dtMs);
 
       if (game.serial !== prevSerial || game.phase !== prevPhase) {
         lastHudSync.current = now;
@@ -1154,6 +1185,18 @@ export default function Game() {
     },
     [mode, seat, sendRealtimeOp],
   );
+
+  const handleChangeShuttle = useCallback(() => {
+    const liveMatch = matchRef.current;
+    if (!liveMatch) return;
+    const now = Date.now() + (mode === "online" ? serverOffset.current : 0);
+    if (changeShuttle(liveMatch, seat, now)) {
+      if (soundOn.current) sound("pickup");
+      if (mode === "practice") setPractice({ ...liveMatch });
+      else if (roomRef.current) sendRealtimeOp("shuttle", {});
+      notice("Đã đổi quả cầu mới 100%!");
+    }
+  }, [mode, notice, seat, sendRealtimeOp]);
 
   const updateHudSettings = useCallback((next: HudSettings) => {
     setHudSettings(next);
@@ -1378,7 +1421,11 @@ export default function Game() {
         ? "Bạn thắng ván!"
         : "Đối thủ thắng ván"
       : m?.phase === "point"
-        ? m.score[0] === 20 && m.score[1] === 20
+        ? m.drill
+          ? m.pointTo === 0
+            ? `Tốt lắm! Combo ×${m.drill.combo}`
+            : `Lỡ nhịp! (${m.drill.hits} đạt · Kỷ lục ×${m.drill.best})`
+          : m.score[0] === 20 && m.score[1] === 20
           ? "20 đều · Điểm quyết định"
           : label(m.pointTo) + " ghi điểm!"
         : "";
@@ -1524,6 +1571,7 @@ export default function Game() {
           hudLiveRef={hudLiveRef}
           onHit={(t, ax) => void playTechnique(t, ax)}
           onDash={handleDash}
+          onChangeShuttle={handleChangeShuttle}
           onLocalMove={handleLocalMove}
           onGamepadState={(connected, touchHidden) =>
             setPadState((prev) =>
@@ -1555,6 +1603,10 @@ export default function Game() {
               sound("whiff");
             } else if (ev.type === "rage") {
               sound("rageReady");
+            } else if (ev.type === "net_cord") {
+              sound("block");
+            } else if (ev.type === "new_shuttle") {
+              sound("pickup");
             }
           }}
         />
@@ -1575,6 +1627,11 @@ export default function Game() {
           gamepadConnected={padState.connected}
           hideTouchControls={padState.touchHidden}
           isOnline={mode === "online"}
+          shuttleWear={m?.shuttleWear ?? 0}
+          canChangeShuttle={
+            !!m && m.phase === "serve" && m.server === seat && (m.shuttleWear ?? 0) >= 40
+          }
+          onChangeShuttle={handleChangeShuttle}
           pingMs={p2pPingMs ?? pingMs}
           pingMode={
             p2pPingMs !== null
@@ -1743,10 +1800,42 @@ export default function Game() {
 
               {mode === "lobby" ? (
                 <div className="popactions">
+                  <div className="popfield">
+                    <small>Độ khó AI</small>
+                    <div className="segpills">
+                      {(["easy", "medium", "hard"] as AiDifficulty[]).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          className={aiDiff === d ? "on" : ""}
+                          onClick={() => setAiDiff(d)}
+                        >
+                          {AI_LABELS[d]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <button type="button" className="bigbtn primary compact" onClick={startPractice}>
                     <Play size={16} />
-                    Đấu tập với máy ({format})
+                    Đấu tập với {AI_LABELS[aiDiff]} ({format})
                   </button>
+                  <div className="popfield">
+                    <small>Máy bắn cầu tập luyện</small>
+                    <div className="drilllist">
+                      {DRILL_SPECS.map((dr) => (
+                        <button
+                          key={dr.id}
+                          type="button"
+                          className="drillbtn"
+                          onClick={() => startDrill(dr.id)}
+                          title={dr.desc}
+                        >
+                          <b>{dr.label}</b>
+                          <span>{dr.badge}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     className="bigbtn secondary compact"
@@ -2047,7 +2136,10 @@ export default function Game() {
             </div>
 
             <div className="wardroberow">
-              <b>Vợt cầu lông</b>
+              <b>
+                Vợt cầu lông ·{" "}
+                <em className="racketarch">{getRacketMeta(profile.racket).archetype}</em>
+              </b>
               <div className="chiplist">
                 {RACKET_OPTIONS.map((r) => (
                   <button
@@ -2061,6 +2153,25 @@ export default function Game() {
                   </button>
                 ))}
               </div>
+              {(() => {
+                const st = getRacketMeta(profile.racket).stats;
+                return (
+                  <div className="racketstats">
+                    <div>
+                      <span>Công</span>
+                      <i><b style={{ width: `${st.power * 20}%`, background: "#ff8c69" }} /></i>
+                    </div>
+                    <div>
+                      <span>Điều cầu</span>
+                      <i><b style={{ width: `${st.control * 20}%`, background: "#ffd65c" }} /></i>
+                    </div>
+                    <div>
+                      <span>Thủ</span>
+                      <i><b style={{ width: `${st.defense * 20}%`, background: "#5be7ff" }} /></i>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <button type="button" className="bigbtn primary compact" onClick={() => setDialog(null)}>
@@ -2189,12 +2300,12 @@ export default function Game() {
               <div className="settingrow">
                 <span>
                   <b>Đồ họa sân đấu</b>
-                  <small>Siêu mượt (khuyên dùng cho điện thoại)</small>
+                  <small>Ultra BWF bật phản chiếu mặt thảm & lông cầu bay</small>
                 </span>
                 <div className="segpills">
                   <button
                     type="button"
-                    className={hudSettings.graphics !== "sharp" ? "on" : ""}
+                    className={hudSettings.graphics === "smooth" ? "on" : ""}
                     onClick={() => updateHudSettings({ ...hudSettings, graphics: "smooth" })}
                   >
                     Siêu mượt
@@ -2204,7 +2315,14 @@ export default function Game() {
                     className={hudSettings.graphics === "sharp" ? "on" : ""}
                     onClick={() => updateHudSettings({ ...hudSettings, graphics: "sharp" })}
                   >
-                    Sắc nét
+                    Cân bằng
+                  </button>
+                  <button
+                    type="button"
+                    className={hudSettings.graphics === "ultra" ? "on" : ""}
+                    onClick={() => updateHudSettings({ ...hudSettings, graphics: "ultra" })}
+                  >
+                    Ultra BWF
                   </button>
                 </div>
               </div>

@@ -19,7 +19,7 @@ export type HudSettings = {
   opacity: number;
   leftHanded: boolean;
   ptt: boolean;
-  graphics: "smooth" | "sharp";
+  graphics: "smooth" | "sharp" | "ultra";
   joy: HudOffset;
   dash: HudOffset;
   actions: HudOffset;
@@ -30,7 +30,7 @@ export const DEFAULT_HUD: HudSettings = {
   opacity: 0.96,
   leftHanded: false,
   ptt: false,
-  graphics: "smooth",
+  graphics: "sharp",
   joy: { x: 0, y: 0 },
   dash: { x: 0, y: 0 },
   actions: { x: 0, y: 0 },
@@ -55,6 +55,9 @@ type Props = {
   isOnline: boolean;
   pingMs?: number | null;
   pingMode?: "p2p" | "turn" | "ws" | "http";
+  shuttleWear?: number;
+  canChangeShuttle?: boolean;
+  onChangeShuttle?: () => void;
   onMoveChange: (dir: Point) => void;
   onDash: () => void;
   onTechnique: (t: Technique) => void;
@@ -83,6 +86,9 @@ function Controls({
   isOnline,
   pingMs,
   pingMode = "ws",
+  shuttleWear = 0,
+  canChangeShuttle = false,
+  onChangeShuttle,
   onMoveChange,
   onDash,
   onTechnique,
@@ -270,6 +276,22 @@ function Controls({
           </div>
 
           <div className={"hudrighttools" + (isOnline ? " online" : "")}>
+            {!editing && (
+              <button
+                type="button"
+                className={"shuttlepill" + (canChangeShuttle ? " worn" : "")}
+                disabled={!canChangeShuttle}
+                title={canChangeShuttle ? "Bấm để đổi quả cầu mới (phím R)" : "Độ bền quả cầu hiện tại"}
+                onPointerDown={(e) => {
+                  if (!canChangeShuttle) return;
+                  e.preventDefault();
+                  onChangeShuttle?.();
+                }}
+              >
+                <span>🏸 {Math.max(0, Math.round(100 - shuttleWear))}%</span>
+                {canChangeShuttle && <b>Đổi cầu</b>}
+              </button>
+            )}
             {isOnline && typeof pingMs === "number" && (
               <span
                 className={
